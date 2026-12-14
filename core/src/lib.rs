@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Zarpa core library.
 
+pub mod api;
 pub mod error;
-mod fsutil;
+pub mod fsutil;
 pub mod identity;
 #[cfg(all(
     feature = "os-keyring",
     any(windows, target_os = "macos", target_os = "linux")
 ))]
 pub mod keyring_store;
+pub mod paths;
 pub mod secret_store;
 pub mod trust;
 

@@ -14,7 +14,7 @@ use std::path::Path;
 /// writable by the owner only (Unix mode 0600). On Windows there is no per-file mode: the
 /// owner-only property holds only when the file lives under the user's profile directory,
 /// whose ACL restricts access, so the daemon must keep its state there.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;

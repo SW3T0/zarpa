@@ -27,7 +27,8 @@ Agent-friendly by design: local API, CLI with JSON output and an MCP server.
 ## Repository layout
 
 ```
-core/     Rust core (protocol, crypto, transfer, daemon)
+core/     Rust core library (protocol, crypto, transfer, local API types)
+daemon/   `zarpad`: state, config and the local API server around the core
 apps/     desktop (Tauri), android, ios
 shell/    context-menu extensions per OS (windows, macos, linux)
 cli/      `zarpa` CLI (--json output)

@@ -202,7 +202,9 @@ what happened and what to do next.
 Typed errors with stable codes, returned identically by the API, CLI and MCP. Initial set:
 `DEVICE_UNREACHABLE`, `DEVICE_NOT_PAIRED`, `PAIRING_WINDOW_CLOSED`, `PAIRING_CODE_MISMATCH`, `TRANSFER_REJECTED`,
 `TRANSFER_INCOMPLETE`, `BLOCK_HASH_MISMATCH`, `FILE_HASH_MISMATCH`, `PATH_NOT_ALLOWED`, `DISK_FULL`,
-`SECRET_STORE_UNAVAILABLE`, `UNSUPPORTED_VERSION`. User-facing messages explain cause and remedy, not internals.
+`SECRET_STORE_UNAVAILABLE`, `UNSUPPORTED_VERSION`; and for the local API itself `DAEMON_NOT_RUNNING`,
+`DAEMON_ALREADY_RUNNING`, `NOT_FOUND`, `UNSUPPORTED`, `INTERNAL`. User-facing messages explain cause and remedy,
+not internals.
 
 ## 11. Testing
 
@@ -226,7 +228,7 @@ Typed errors with stable codes, returned identically by the API, CLI and MCP. In
 
 ## 13. Repository and OSS standards
 
-Layout: `core/`, `apps/`, `shell/`, `cli/`, `mcp/`, `docs/` (architecture, protocol, ADRs), `.github/`.
+Layout: `core/`, `daemon/`, `apps/`, `shell/`, `cli/`, `mcp/`, `docs/` (architecture, protocol, ADRs), `.github/`.
 Required files: `README.md`, `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`,
 issue/PR templates, `CODEOWNERS`. Workflow: protected `main`, short-lived branches, squash-merged PRs, Conventional
 Commits, DCO sign-off, Semantic Versioning, automated signed releases. Rust: `rustfmt`, `clippy -D warnings`,
