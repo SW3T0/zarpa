@@ -11,7 +11,18 @@ ignore = [
 ]
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    # Brought by iroh (ADR-0005), all permissive and compatible with Apache-2.0:
+    "BSD-2-Clause",        # n0-error
+    "Zlib",                # hashbrown, n0-watcher
+    "Unlicense",           # ws_stream_wasm, async_io_stream (wasm targets only)
+    "CDLA-Permissive-2.0", # root-certificate data used by rustls-platform-verifier
+]
 confidence-threshold = 0.9
 
 [bans]

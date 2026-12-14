@@ -37,7 +37,12 @@ integrity follows ADR-0008.
 
 ## 3. Discovery
 
-- Devices advertise over mDNS with their device ID and their addresses.
+- Devices advertise over mDNS with their device ID and their addresses, using iroh's local-network
+  lookup (`iroh-mdns-address-lookup`) with the service name `zarpa0`: records are named
+  `<endpoint id>._zarpa0._udp.local`, where the endpoint ID is the device ID in iroh's encoding.
+- A device MAY leave addresses on virtual and VPN interfaces out of its advertisement. The address
+  order is not preserved by mDNS, so receivers order the addresses themselves (implementations
+  SHOULD prefer addresses on the same subnet as one of their physical interfaces).
 - The advertisement MUST NOT contain the display name, a user name or a device model, except while a
   pairing window is open (§4). During a window it carries the flag `pairing=1` and the display name; both
   MUST be removed when the window closes.

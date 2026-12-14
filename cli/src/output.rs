@@ -18,12 +18,31 @@ pub fn status(info: &SelfInfo) -> String {
          Device ID    {}\n\
          Key stored   {store}\n\
          Paired with  {paired}\n\
-         Daemon       zarpad {}, running\n",
+         Daemon       zarpad {}, running\n\
+         Network      {}\n",
         info.name,
         info.id.short(),
         info.id,
-        info.version
+        info.version,
+        network(info),
     )
+}
+
+fn network(info: &SelfInfo) -> String {
+    if info.listening.is_empty() {
+        return "not started".to_string();
+    }
+    let ports: Vec<String> = info
+        .listening
+        .iter()
+        .map(|a| format!("udp {}", a.port()))
+        .collect();
+    let discovery = if info.discovery {
+        "discovery on"
+    } else {
+        "discovery off"
+    };
+    format!("{}, {discovery}", ports.join(", "))
 }
 
 /// `zarpa devices` for people.
@@ -38,14 +57,25 @@ pub fn devices(list: &DeviceList) -> String {
         .max()
         .unwrap_or(0)
         .max(4);
-    let mut out = format!("{:<width$}  {:<8}  PAIRED\n", "NAME", "ID");
+    let mut out = format!(
+        "{:<width$}  {:<8}  {:<7}  {:<10}  ADDRESS\n",
+        "NAME", "ID", "STATUS", "PAIRED"
+    );
     for d in &list.devices {
-        out.push_str(&format!(
-            "{:<width$}  {:<8}  {}\n",
+        let status = if d.online { "online" } else { "offline" };
+        let addr = d
+            .addrs
+            .first()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|| "-".into());
+        let line = format!(
+            "{:<width$}  {:<8}  {status:<7}  {:<10}  {addr}",
             d.name,
             d.id.short(),
             date(d.paired_at)
-        ));
+        );
+        out.push_str(line.trim_end());
+        out.push('\n');
     }
     out
 }
@@ -85,15 +115,50 @@ mod tests {
             "No paired devices yet.\n"
         );
         let list = DeviceList {
-            devices: vec![DeviceInfo {
-                id: DeviceId::from_bytes([0xab; 32]),
-                name: "Laptop".into(),
-                paired_at: 0,
-            }],
+            devices: vec![
+                DeviceInfo {
+                    id: DeviceId::from_bytes([0xab; 32]),
+                    name: "Laptop".into(),
+                    paired_at: 0,
+                    online: true,
+                    addrs: vec![
+                        "192.168.0.23:4000".parse().unwrap(),
+                        "10.0.0.2:4000".parse().unwrap(),
+                    ],
+                    last_seen: Some(1),
+                },
+                DeviceInfo {
+                    id: DeviceId::from_bytes([0xcd; 32]),
+                    name: "Phone".into(),
+                    paired_at: 0,
+                    online: false,
+                    addrs: vec![],
+                    last_seen: None,
+                },
+            ],
         };
         assert_eq!(
             devices(&list),
-            "NAME    ID        PAIRED\nLaptop  abababab  1970-01-01\n"
+            "NAME    ID        STATUS   PAIRED      ADDRESS\n\
+             Laptop  abababab  online   1970-01-01  192.168.0.23:4000\n\
+             Phone   cdcdcdcd  offline  1970-01-01  -\n"
         );
+    }
+
+    #[test]
+    fn status_shows_the_network() {
+        let mut info = SelfInfo {
+            id: DeviceId::from_bytes([1; 32]),
+            name: "pc".into(),
+            secret_store: SecretStoreKind::File,
+            version: "0.1.0".into(),
+            paired_devices: 0,
+            listening: vec![],
+            discovery: false,
+        };
+        assert!(status(&info).contains("Network      not started\n"));
+        info.listening = vec!["0.0.0.0:4000".parse().unwrap()];
+        info.discovery = true;
+        assert!(status(&info).contains("Network      udp 4000, discovery on\n"));
     }
 }

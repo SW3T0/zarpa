@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 use zarpa::{Client, ClientError};
-use zarpa_core::api::ErrorCode;
+use zarpa_core::api::{ErrorCode, TrustRequest};
 use zarpa_core::paths::Paths;
+use zarpa_core::transport::BindScope;
 use zarpa_core::{DeviceId, SecretStore};
 use zarpad::{Daemon, StartError, StoreChoice};
 
@@ -118,4 +119,109 @@ async fn the_socket_is_owner_only() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
     let _ = r.stop.send(());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_trust_adds_a_device_and_rejects_bad_input() {
+    let r = start().await;
+    let client = Client::new(&r.daemon.paths.socket);
+    let peer = DeviceId::from_bytes([9; 32]);
+
+    let added = client
+        .debug_trust(&TrustRequest {
+            id: peer,
+            name: "Laptop".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!((added.id, added.name.as_str()), (peer, "Laptop"));
+    assert!(r.daemon.trust().is_trusted(&peer));
+    // No network in this test: listed, but offline.
+    let listed = client.devices().await.unwrap().devices;
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].online && listed[0].addrs.is_empty());
+
+    let own = TrustRequest {
+        id: r.daemon.identity.id(),
+        name: "me".into(),
+    };
+    let err = client.debug_trust(&own).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Api(ref e) if e.code == ErrorCode::InvalidRequest),
+        "{err:?}"
+    );
+
+    let err = client
+        .post::<serde_json::Value>("/debug/trust", &serde_json::json!({"id": "nope"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ClientError::Api(ref e) if e.code == ErrorCode::InvalidRequest),
+        "{err:?}"
+    );
+    let _ = r.stop.send(());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reports_the_network_once_started() {
+    let r = start().await;
+    let client = Client::new(&r.daemon.paths.socket);
+    let before = client.self_info().await.unwrap();
+    assert!(before.listening.is_empty() && !before.discovery);
+
+    zarpad::network::start(&r.daemon, BindScope::Loopback)
+        .await
+        .unwrap();
+    let after = client.self_info().await.unwrap();
+    assert!(!after.listening.is_empty());
+    assert!(after.listening.iter().all(|a| a.ip().is_loopback()));
+    let _ = r.stop.send(());
+}
+
+/// The step 2 "try it": two daemons trust each other and see each other online. Untrusted
+/// devices heard on the LAN are never listed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs mDNS multicast on a network interface"]
+async fn two_trusted_daemons_see_each_other_online() {
+    let (a, b) = (start().await, start().await);
+    let stranger = start().await;
+    for r in [&a, &b, &stranger] {
+        zarpad::network::start(&r.daemon, BindScope::Lan)
+            .await
+            .unwrap();
+    }
+    let (ca, cb) = (
+        Client::new(&a.daemon.paths.socket),
+        Client::new(&b.daemon.paths.socket),
+    );
+    let b_id = b.daemon.identity.id();
+    ca.debug_trust(&TrustRequest {
+        id: b_id,
+        name: "B".into(),
+    })
+    .await
+    .unwrap();
+    cb.debug_trust(&TrustRequest {
+        id: a.daemon.identity.id(),
+        name: "A".into(),
+    })
+    .await
+    .unwrap();
+
+    let online = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let list = ca.devices().await.unwrap().devices;
+            if list.iter().any(|d| d.id == b_id && d.online) {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("B not online within 15 s");
+    assert_eq!(online.len(), 1, "only the trusted device is listed");
+    assert!(!online[0].addrs.is_empty());
+    for r in [a, b, stranger] {
+        let _ = r.stop.send(());
+    }
 }

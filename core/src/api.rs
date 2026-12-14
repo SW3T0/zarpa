@@ -4,6 +4,8 @@
 //! They live in the core so that the daemon and every client (CLI, GUI, MCP server) share one
 //! definition. Field names are part of the public API: rename only with a new API version.
 
+use std::net::SocketAddr;
+
 use serde::{Deserialize, Serialize};
 
 use crate::identity::DeviceId;
@@ -34,6 +36,12 @@ pub struct SelfInfo {
     pub version: String,
     /// Number of paired devices.
     pub paired_devices: usize,
+    /// Sockets the transport listens on; empty when the network is not started.
+    #[serde(default)]
+    pub listening: Vec<SocketAddr>,
+    /// Whether this device advertises itself and looks for others on the LAN.
+    #[serde(default)]
+    pub discovery: bool,
 }
 
 /// One paired device, as returned by `GET /v1/devices`.
@@ -45,6 +53,27 @@ pub struct DeviceInfo {
     pub name: String,
     /// When the device was paired, in seconds since the Unix epoch.
     pub paired_at: u64,
+    /// Whether the device is heard on the local network right now.
+    #[serde(default)]
+    pub online: bool,
+    /// The addresses it advertises, best first for this machine; empty when offline.
+    #[serde(default)]
+    pub addrs: Vec<SocketAddr>,
+    /// When it was last heard, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub last_seen: Option<u64>,
+}
+
+/// `POST /v1/debug/trust`: trust a device by its full ID, without pairing.
+///
+/// A manual method kept for testing and for setups where pairing cannot run: typing the full
+/// 64-character ID on both devices is safe, only clumsy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustRequest {
+    /// The full device ID.
+    pub id: DeviceId,
+    /// The name to show for it.
+    pub name: String,
 }
 
 /// `GET /v1/devices`: the paired devices, sorted by ID.
@@ -66,6 +95,8 @@ pub enum ErrorCode {
     SecretStoreUnavailable,
     /// The request does not match any API endpoint.
     NotFound,
+    /// The request body is missing or malformed.
+    InvalidRequest,
     /// The daemon failed in a way the client cannot fix.
     Internal,
     /// This platform does not support the requested feature yet.
@@ -121,9 +152,22 @@ mod tests {
             secret_store: SecretStoreKind::OsKeyring,
             version: "0.1.0".into(),
             paired_devices: 2,
+            listening: vec!["192.168.0.50:4000".parse().unwrap()],
+            discovery: true,
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains(r#""secret_store":"os_keyring""#), "{json}");
+        assert!(
+            json.contains(r#""listening":["192.168.0.50:4000"]"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<SelfInfo>(&json).unwrap(), info);
+    }
+
+    #[test]
+    fn device_info_from_step_1_still_parses_as_offline() {
+        let old = r#"{"id":"0101010101010101010101010101010101010101010101010101010101010101","name":"Phone","paired_at":5}"#;
+        let info: DeviceInfo = serde_json::from_str(old).unwrap();
+        assert!(!info.online && info.addrs.is_empty() && info.last_seen.is_none());
     }
 }

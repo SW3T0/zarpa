@@ -2,14 +2,16 @@
 //! Everything the daemon loads at start: config, identity and trust list.
 
 use std::fs;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use zarpa_core::api::SecretStoreKind;
 use zarpa_core::paths::Paths;
-use zarpa_core::{FileSecretStore, Identity, SecretStore, TrustStore};
+use zarpa_core::transport::TrustPolicy;
+use zarpa_core::{DeviceId, FileSecretStore, Identity, SecretStore, TrustStore};
 
 use crate::config::{default_name, Config};
 use crate::error::StartError;
+use crate::network::Network;
 use crate::secret::{open_identity, StoreChoice};
 
 /// The running daemon's state. Shared by the API handlers.
@@ -20,7 +22,8 @@ pub struct Daemon {
     pub config: Config,
     /// This device's identity.
     pub identity: Identity,
-    trust: Mutex<TrustStore>,
+    trust: Arc<Mutex<TrustStore>>,
+    network: OnceLock<Network>,
 }
 
 impl Daemon {
@@ -55,7 +58,8 @@ impl Daemon {
             paths,
             config,
             identity,
-            trust: Mutex::new(trust),
+            trust: Arc::new(Mutex::new(trust)),
+            network: OnceLock::new(),
         })
     }
 
@@ -66,8 +70,28 @@ impl Daemon {
 
     /// The trust list. A poisoned lock is recovered: the store keeps memory and disk consistent.
     pub fn trust(&self) -> MutexGuard<'_, TrustStore> {
-        self.trust.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.trust)
     }
+
+    /// A trust check that reads the live trust list, for the transport.
+    pub fn trust_policy(&self) -> Arc<dyn TrustPolicy> {
+        let trust = Arc::clone(&self.trust);
+        Arc::new(move |id: &DeviceId| lock(&trust).is_trusted(id))
+    }
+
+    /// The running network, once [`Daemon::attach_network`] was called.
+    pub fn network(&self) -> Option<&Network> {
+        self.network.get()
+    }
+
+    /// Hands the started network to the daemon. A second call is ignored.
+    pub fn attach_network(&self, network: Network) {
+        let _ = self.network.set(network);
+    }
+}
+
+fn lock(trust: &Mutex<TrustStore>) -> MutexGuard<'_, TrustStore> {
+    trust.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The OS keyring store for this state folder, when the `os-keyring` feature is built.

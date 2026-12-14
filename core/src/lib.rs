@@ -2,6 +2,7 @@
 //! Zarpa core library.
 
 pub mod api;
+pub mod discovery;
 pub mod error;
 pub mod fsutil;
 pub mod identity;
@@ -12,6 +13,7 @@ pub mod identity;
 pub mod keyring_store;
 pub mod paths;
 pub mod secret_store;
+pub mod transport;
 pub mod trust;
 
 pub use error::{Error, Result};

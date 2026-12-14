@@ -23,6 +23,28 @@ pub struct Config {
     pub name: String,
     /// The secret store chosen on first run. Never changed automatically (ADR-0006).
     pub secret_store: SecretStoreKind,
+    /// Local-network settings. Missing in files written before they existed.
+    #[serde(default)]
+    pub network: NetworkConfig,
+}
+
+/// Local-network settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// Advertise this device and look for others over mDNS.
+    pub discovery: bool,
+    /// Leave addresses on virtual and VPN interfaces out instead of only putting them last.
+    pub exclude_virtual_interfaces: bool,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            discovery: true,
+            exclude_virtual_interfaces: false,
+        }
+    }
 }
 
 impl Config {
@@ -32,6 +54,7 @@ impl Config {
             version: FORMAT_VERSION,
             name: clean_name(name),
             secret_store,
+            network: NetworkConfig::default(),
         }
     }
 
@@ -108,6 +131,16 @@ mod tests {
         assert!(Config::load(&path).is_err());
         fs::write(&path, r#"{"version":9,"name":"x","secret_store":"file"}"#).unwrap();
         assert!(Config::load(&path).is_err());
+    }
+
+    #[test]
+    fn a_step_1_config_gets_default_network_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"version":1,"name":"x","secret_store":"file"}"#).unwrap();
+        let config = Config::load(&path).unwrap().unwrap();
+        assert_eq!(config.network, NetworkConfig::default());
+        assert!(config.network.discovery);
     }
 
     #[test]

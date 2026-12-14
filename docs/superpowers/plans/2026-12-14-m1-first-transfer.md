@@ -53,6 +53,10 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
 - mDNS advertisement with device ID and addresses only; physical interfaces first, VPN and virtual interfaces last
   or excluded (configurable).
 - `zarpa devices` lists paired devices with online/offline state and the addresses found.
+- Done 2026-12-14: iroh 1.7 needs Rust 1.91, so the MSRV moved from 1.85 to 1.91; iroh's licenses are in
+  `deny.toml`. mDNS does not keep the advertised address order, so the receiver orders addresses by its own
+  subnets. Known iroh issue for step 3: dropping a connection unused while the peer closes it leaves that peer
+  unreachable for 30 s; real code reads the refusal first (see the transport tests).
 - **Try it:** two daemons (`ZARPA_HOME=/tmp/a zarpad`, `ZARPA_HOME=/tmp/b zarpad`) see each other as online once
   trusted; untrusted ones are not listed.
 
@@ -62,8 +66,9 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
   file and atomic rename, path sanitizing, name clash `name (1).ext`. One file, one stream; resume is M2.
 - `POST /v1/transfers`, `GET /v1/transfers/{id}`, events over Server-Sent Events.
 - `zarpa send <file> <device>` with a progress bar, exits 0 only after `committed`.
-- Until step 4 exists, a hidden `zarpa debug trust <device-id> <name>` adds a key by hand on both sides. It stays as a
-  documented manual method: typing the full 64-character ID on both devices is safe, only clumsy.
+- Until step 4 exists, the hidden `zarpa debug trust <device-id> <name>` (added in step 2, `POST /v1/debug/trust`)
+  adds a key by hand on both sides. It stays as a documented manual method: typing the full 64-character ID on both
+  devices is safe, only clumsy.
 - **Try it:** send a 2 GB file between the two daemons, or between two PCs on the LAN; compare `b3sum` of both copies.
 
 ### Step 4 — pairing (M1.4)

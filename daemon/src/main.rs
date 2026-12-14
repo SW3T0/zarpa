@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use zarpa_core::paths::Paths;
+use zarpa_core::transport::BindScope;
 use zarpad::secret::describe;
 use zarpad::state::os_keyring;
 use zarpad::{Daemon, StoreChoice};
@@ -38,6 +39,7 @@ async fn run(args: Args) -> Result<(), zarpad::StartError> {
     let paths = Paths::from_env().map_err(|e| zarpad::StartError::State(e.to_string()))?;
     let daemon = Arc::new(Daemon::open(paths, args.secret_store, os_keyring)?);
     let bound = zarpad::server::bind(Arc::clone(&daemon)).await?;
+    zarpad::network::start(&daemon, BindScope::Lan).await?;
     let trusted = daemon.trust().ids().len();
     eprintln!(
         "zarpad {}: device \"{}\" ({}), key in {}, {trusted} paired",
@@ -46,8 +48,18 @@ async fn run(args: Args) -> Result<(), zarpad::StartError> {
         daemon.identity.id().short(),
         describe(daemon.secret_store()),
     );
-    eprintln!("zarpad: listening on {}", daemon.paths.socket.display());
+    eprintln!("zarpad: local API on {}", daemon.paths.socket.display());
+    if let Some(net) = daemon.network() {
+        let discovery = if net.discovery_enabled() { "on" } else { "off" };
+        eprintln!(
+            "zarpad: network on {:?}, discovery {discovery}",
+            net.listening()
+        );
+    }
     bound.run(shutdown_signal()).await?;
+    if let Some(net) = daemon.network() {
+        net.shutdown().await;
+    }
     eprintln!("zarpad: stopped");
     Ok(())
 }

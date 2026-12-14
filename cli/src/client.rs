@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
-use zarpa_core::api::{ApiError, DeviceList, ErrorBody, ErrorCode, SelfInfo, API_PREFIX};
+use serde::Serialize;
+use zarpa_core::api::{
+    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, SelfInfo, TrustRequest, API_PREFIX,
+};
 
 /// Why a request to the daemon failed.
 #[derive(Debug, thiserror::Error)]
@@ -65,9 +68,32 @@ impl Client {
         self.get("/devices").await
     }
 
+    /// Trusts a device by its full ID, without pairing.
+    pub async fn debug_trust(&self, req: &TrustRequest) -> Result<DeviceInfo, ClientError> {
+        self.post("/debug/trust", req).await
+    }
+
     /// `GET` an API path (without the `/v1` prefix) and decode the JSON answer.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        let (status, body) = self.request(&format!("{API_PREFIX}{path}")).await?;
+        self.call(path, None).await
+    }
+
+    /// `POST` a JSON body to an API path (without the `/v1` prefix) and decode the answer.
+    pub async fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        let body = serde_json::to_vec(body).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        self.call(path, Some(body)).await
+    }
+
+    async fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ClientError> {
+        let (status, body) = self.request(&format!("{API_PREFIX}{path}"), body).await?;
         if (200..300).contains(&status) {
             return serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()));
         }
@@ -78,8 +104,12 @@ impl Client {
     }
 
     #[cfg(unix)]
-    async fn request(&self, path: &str) -> Result<(u16, Vec<u8>), ClientError> {
-        use http_body_util::{BodyExt, Empty};
+    async fn request(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>), ClientError> {
+        use http_body_util::{BodyExt, Full};
         use hyper::body::Bytes;
         use hyper_util::rt::TokioIo;
         use tokio::net::UnixStream;
@@ -94,9 +124,15 @@ impl Client {
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        let request = hyper::Request::get(path)
+        let builder = match body {
+            Some(_) => {
+                hyper::Request::post(path).header(hyper::header::CONTENT_TYPE, "application/json")
+            }
+            None => hyper::Request::get(path),
+        };
+        let request = builder
             .header(hyper::header::HOST, "zarpad")
-            .body(Empty::<Bytes>::new())
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
             .map_err(|e| proto(&e))?;
         let response = sender.send_request(request).await.map_err(|e| proto(&e))?;
         let status = response.status().as_u16();
@@ -110,7 +146,11 @@ impl Client {
     }
 
     #[cfg(not(unix))]
-    async fn request(&self, _path: &str) -> Result<(u16, Vec<u8>), ClientError> {
+    async fn request(
+        &self,
+        _path: &str,
+        _body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>), ClientError> {
         Err(ClientError::Unsupported)
     }
 }

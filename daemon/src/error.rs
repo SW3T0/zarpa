@@ -18,6 +18,9 @@ pub enum StartError {
     /// The local API socket could not be set up.
     #[error("cannot open the local API socket: {0}")]
     Socket(String),
+    /// The network endpoint or discovery could not start.
+    #[error("cannot start networking: {0}")]
+    Network(String),
     /// The local API is not available on this platform yet.
     #[error("the local API is not available on this platform yet (planned for milestone M5)")]
     Unsupported,
@@ -27,7 +30,7 @@ impl StartError {
     /// The stable error code for this failure.
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::State(_) | Self::Socket(_) => ErrorCode::Internal,
+            Self::State(_) | Self::Socket(_) | Self::Network(_) => ErrorCode::Internal,
             Self::SecretStore(_) => ErrorCode::SecretStoreUnavailable,
             Self::AlreadyRunning => ErrorCode::DaemonAlreadyRunning,
             Self::Unsupported => ErrorCode::Unsupported,
