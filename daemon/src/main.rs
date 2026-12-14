@@ -40,9 +40,8 @@ async fn run(args: Args) -> Result<(), zarpad::StartError> {
     let daemon = Arc::new(Daemon::open(paths, args.secret_store, os_keyring)?);
     let bound = zarpad::server::bind(Arc::clone(&daemon)).await?;
     zarpad::network::start(&daemon, BindScope::Lan).await?;
-    let trusted = daemon.trust().ids().len();
     eprintln!(
-        "zarpad {}: device \"{}\" ({}), key in {}, {trusted} paired",
+        "zarpad {}: device \"{}\" ({}), key in {}",
         env!("CARGO_PKG_VERSION"),
         daemon.config.name,
         daemon.identity.id().short(),
