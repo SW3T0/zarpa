@@ -95,6 +95,18 @@ Deriving the code from the TLS session alone is NOT sufficient (ADR-0007).
 A connection on `zarpa/0` carries one **control stream**, opened by the sender, and zero or more **data
 streams**. Sizes are in bytes; times are seconds since the Unix epoch.
 
+### 5.0 Framing
+
+- Both kinds of stream are QUIC bidirectional streams opened by the sender; the control stream is the first.
+- On the control stream every message is a `u32` big-endian length followed by that many bytes of a CBOR map
+  whose `type` key names the message (`Offer`, `Accept`, `Reject`, `EntryDone`, `EntryResult`). Receivers MUST
+  reject a control message longer than 1 MiB.
+- On a data stream every block is a `u32` big-endian length, a CBOR map with the block header (§5.3, at most
+  1 KiB), then the block's raw bytes. Hashes are CBOR byte strings of 32 bytes.
+- The sender finishes a data stream after its last block. Each side finishes its half of the control stream
+  after its last message; the receiver keeps the connection open until the sender has finished its half, so
+  that its last `EntryResult` is never lost by closing early.
+
 ### 5.1 Offer
 
 ```json
@@ -114,7 +126,8 @@ The offer carries no block hashes, so the sender can send it as soon as the file
 
 ### 5.2 Answer
 
-The receiver answers `Accept` or `Reject { code: TRANSFER_REJECTED }`. A receiver accepts offers from paired
+The receiver answers `Accept` or `Reject { code, message }`: `TRANSFER_REJECTED` when it declines, or
+`PATH_NOT_ALLOWED` when an offered path breaks §5.5. An offer is rejected as a whole, before any file is created. A receiver accepts offers from paired
 devices automatically unless its user enabled "ask before receiving".
 
 `Accept` MAY carry, per file entry, the blocks the receiver already holds from an earlier, interrupted
@@ -137,8 +150,10 @@ only blocks from an earlier attempt by the same peer with the same path, size an
   blocks in order (including blocks it did not resend).
 - The receiver computes the same value from the blocks it holds. On a match it moves the temporary file to
   its final path and answers `EntryResult { entry, status: "committed" }`. Otherwise it answers
-  `status: "incomplete"` with `missing: [indices]`, or `FILE_HASH_MISMATCH`, after which it discards that
-  entry's earlier blocks.
+  `status: "incomplete"` with `missing: [indices]` and a `code` (`TRANSFER_INCOMPLETE`, `BLOCK_HASH_MISMATCH`
+  or `FILE_HASH_MISMATCH`), after which it discards that entry's earlier blocks.
+- A block whose bytes do not match its frame hash is never written; the entry then ends `incomplete` with
+  `BLOCK_HASH_MISMATCH`.
 - A transfer is complete only when every entry is `committed`. The sender MUST NOT report success before that.
 
 ### 5.5 Paths

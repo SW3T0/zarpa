@@ -12,6 +12,9 @@
 //! Without them: `~/.local/state/zarpa` on Linux, `~/Library/Application Support/Zarpa` on macOS
 //! and `%LOCALAPPDATA%\Zarpa` on Windows, with the socket in the state folder. Relative or empty
 //! values are ignored, as the XDG specification requires.
+//!
+//! Received files go to `~/Downloads/Zarpa` (`%USERPROFILE%\Downloads\Zarpa` on Windows), or to
+//! `downloads` inside `ZARPA_HOME` when it is set, unless the config names another folder.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,8 @@ pub struct Paths {
     pub state_dir: PathBuf,
     /// The local API socket.
     pub socket: PathBuf,
+    /// Default folder for received files.
+    pub downloads: PathBuf,
 }
 
 impl Paths {
@@ -48,18 +53,33 @@ impl Paths {
             abs("XDG_RUNTIME_DIR").map(|run| run.join("zarpa").join(SOCKET_NAME))
         } else {
             None
+        }
+        .unwrap_or_else(|| state_dir.join(SOCKET_NAME));
+        let home = if cfg!(windows) {
+            abs("USERPROFILE")
+        } else {
+            abs("HOME")
         };
-        Ok(match socket {
-            Some(socket) => Self { state_dir, socket },
-            None => Self::inside(state_dir),
+        let downloads = home
+            .map(|h| join_all(&h, &["Downloads", "Zarpa"]))
+            .unwrap_or_else(|| state_dir.join("downloads"));
+        Ok(Self {
+            state_dir,
+            socket,
+            downloads,
         })
     }
 
-    /// State folder `dir` with the socket inside it.
+    /// State folder `dir` with the socket and the download folder inside it.
     pub fn inside(dir: impl Into<PathBuf>) -> Self {
         let state_dir = dir.into();
         let socket = state_dir.join(SOCKET_NAME);
-        Self { state_dir, socket }
+        let downloads = state_dir.join("downloads");
+        Self {
+            state_dir,
+            socket,
+            downloads,
+        }
     }
 
     /// The daemon's config file.
@@ -130,6 +150,7 @@ mod tests {
         assert_eq!(p.state_dir, root);
         assert_eq!(p.socket, root.join(SOCKET_NAME));
         assert_eq!(p.config(), root.join("config.json"));
+        assert_eq!(p.downloads, root.join("downloads"));
     }
 
     #[test]
@@ -161,6 +182,7 @@ mod tests {
         .unwrap();
         assert_eq!(p.state_dir, PathBuf::from("/st/zarpa"));
         assert_eq!(p.socket, PathBuf::from("/run/user/1000/zarpa/zarpad.sock"));
+        assert_eq!(p.downloads, PathBuf::from("/home/u/Downloads/Zarpa"));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

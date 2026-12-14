@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Text shown to people. `--json` output is the API types serialized as they are.
 
-use zarpa_core::api::{DeviceList, SecretStoreKind, SelfInfo};
+use zarpa_core::api::{DeviceInfo, DeviceList, SecretStoreKind, SelfInfo};
 
 /// `zarpa status` for people.
 pub fn status(info: &SelfInfo) -> String {
@@ -80,6 +80,84 @@ pub fn devices(list: &DeviceList) -> String {
     out
 }
 
+/// Finds a paired device by name (any case) or by the start of its ID (at least 4 characters).
+/// The daemon is still given the full ID from its own list, so this is only a convenience.
+pub fn find_device<'a>(list: &'a DeviceList, query: &str) -> Result<&'a DeviceInfo, String> {
+    let by_name: Vec<_> = list
+        .devices
+        .iter()
+        .filter(|d| d.name.eq_ignore_ascii_case(query) || d.name == query)
+        .collect();
+    let q = query.to_ascii_lowercase();
+    let by_id: Vec<_> = if q.len() >= 4 {
+        list.devices
+            .iter()
+            .filter(|d| d.id.to_string().starts_with(&q))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut found = by_name;
+    for d in by_id {
+        if !found.iter().any(|f| f.id == d.id) {
+            found.push(d);
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!(
+            "no paired device is called \"{query}\" or has an ID starting with it; see: zarpa devices"
+        )),
+        many => Err(format!(
+            "\"{query}\" matches {} devices; use more of the ID: {}",
+            many.len(),
+            many.iter()
+                .map(|d| format!("{} ({})", d.name, d.id.short()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// A byte count for people: `512 B`, `1.5 KiB`, `2.0 GiB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// One progress line, redrawn in place: `name  [#####-----]  45%  900.0 MiB / 2.0 GiB  110.0 MiB/s`.
+pub fn progress_line(name: &str, bytes: u64, total: u64, per_second: f64) -> String {
+    const WIDTH: usize = 24;
+    let fraction = if total == 0 {
+        1.0
+    } else {
+        bytes as f64 / total as f64
+    };
+    let filled = ((fraction * WIDTH as f64) as usize).min(WIDTH);
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(WIDTH - filled));
+    let name: String = if name.chars().count() > 30 {
+        name.chars().take(29).chain(['…']).collect()
+    } else {
+        name.to_string()
+    };
+    format!(
+        "{name}  {bar}  {:>3}%  {} / {}  {}/s",
+        (fraction * 100.0) as u32,
+        size(bytes),
+        size(total),
+        size(per_second as u64)
+    )
+}
+
 /// A Unix time as `YYYY-MM-DD` (UTC), without a date library.
 fn date(unix_seconds: u64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
@@ -96,10 +174,54 @@ fn date(unix_seconds: u64) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use zarpa_core::api::DeviceInfo;
     use zarpa_core::DeviceId;
+
+    fn device(name: &str, byte: u8) -> DeviceInfo {
+        DeviceInfo {
+            id: DeviceId::from_bytes([byte; 32]),
+            name: name.into(),
+            paired_at: 0,
+            online: true,
+            addrs: vec![],
+            last_seen: None,
+        }
+    }
+
+    #[test]
+    fn devices_are_found_by_name_or_id_prefix() {
+        let list = DeviceList {
+            devices: vec![
+                device("Laptop", 0xab),
+                device("Phone", 0xac),
+                device("abab", 0x01),
+            ],
+        };
+        assert_eq!(find_device(&list, "laptop").unwrap().name, "Laptop");
+        assert_eq!(find_device(&list, "acac").unwrap().name, "Phone");
+        assert!(find_device(&list, "abab")
+            .unwrap_err()
+            .contains("matches 2"));
+        assert!(find_device(&list, "ab").is_err(), "too short for an ID");
+        assert!(find_device(&list, "tablet")
+            .unwrap_err()
+            .contains("zarpa devices"));
+    }
+
+    #[test]
+    fn sizes_and_progress() {
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(1536), "1.5 KiB");
+        assert_eq!(size(2 * 1024 * 1024 * 1024), "2.0 GiB");
+        let line = progress_line("a.bin", 512, 1024, 1024.0);
+        assert!(
+            line.starts_with("a.bin  ████████████░░░░░░░░░░░░   50%  512 B / 1.0 KiB  1.0 KiB/s"),
+            "{line}"
+        );
+        assert!(progress_line("e", 0, 0, 0.0).contains("100%"));
+    }
 
     #[test]
     fn dates_are_civil_utc() {

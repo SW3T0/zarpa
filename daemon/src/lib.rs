@@ -9,6 +9,7 @@ pub mod network;
 pub mod secret;
 pub mod server;
 pub mod state;
+pub mod transfers;
 
 pub use error::StartError;
 pub use secret::StoreChoice;

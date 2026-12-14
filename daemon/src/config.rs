@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zarpa_core::api::SecretStoreKind;
@@ -26,6 +26,9 @@ pub struct Config {
     /// Local-network settings. Missing in files written before they existed.
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Where received files are saved; the default download folder when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_dir: Option<PathBuf>,
 }
 
 /// Local-network settings.
@@ -55,6 +58,7 @@ impl Config {
             name: clean_name(name),
             secret_store,
             network: NetworkConfig::default(),
+            download_dir: None,
         }
     }
 

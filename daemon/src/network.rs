@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::task::JoinHandle;
 use zarpa_core::discovery::{Discovery, DiscoveryOptions, Presence};
@@ -12,12 +12,14 @@ use zarpa_core::DeviceId;
 
 use crate::error::StartError;
 use crate::state::Daemon;
+use crate::transfers::handle_incoming;
 
 /// The endpoint, discovery and the task that accepts connections.
 #[derive(Debug)]
 pub struct Network {
     transport: IrohTransport,
     discovery: Option<Discovery>,
+    known: Mutex<HashMap<DeviceId, Vec<SocketAddr>>>,
     accept_task: JoinHandle<()>,
 }
 
@@ -28,8 +30,9 @@ impl Drop for Network {
 }
 
 impl Network {
-    /// Binds the endpoint on the LAN and, if enabled in the config, starts discovery.
-    pub async fn start(daemon: &Daemon, scope: BindScope) -> Result<Self, StartError> {
+    /// Binds the endpoint on the LAN, starts discovery if the config enables it, and receives
+    /// transfers from trusted devices.
+    pub async fn start(daemon: &Arc<Daemon>, scope: BindScope) -> Result<Self, StartError> {
         let net = |e: &dyn std::fmt::Display| StartError::Network(e.to_string());
         let transport = IrohTransport::bind(daemon.identity.secret(), daemon.trust_policy(), scope)
             .await
@@ -47,17 +50,27 @@ impl Network {
         } else {
             None
         };
-        // Nothing runs over a connection yet (transfers arrive in M1 step 3): accept and drop,
-        // so that trusted devices can already check they reach each other.
         let accept_task = tokio::spawn({
             let transport = transport.clone();
-            async move { while transport.accept().await.is_ok() {} }
+            // Weak: the daemon owns this task through `Network`.
+            let daemon = Arc::downgrade(daemon);
+            async move {
+                while let Ok(conn) = transport.accept().await {
+                    tokio::spawn(handle_incoming(daemon.clone(), conn));
+                }
+            }
         });
         Ok(Self {
             transport,
             discovery,
+            known: Mutex::new(HashMap::new()),
             accept_task,
         })
+    }
+
+    /// The endpoint, for outgoing connections.
+    pub fn transport(&self) -> &IrohTransport {
+        &self.transport
     }
 
     /// The sockets the endpoint listens on.
@@ -75,6 +88,28 @@ impl Network {
         self.discovery
             .as_ref()
             .map(Discovery::devices)
+            .unwrap_or_default()
+    }
+
+    /// Records addresses for a device learned other than by discovery (by tests now, by
+    /// pairing in M1 step 4). Discovery wins when it has heard the device.
+    pub fn remember_addrs(&self, id: DeviceId, addrs: Vec<SocketAddr>) {
+        self.known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, addrs);
+    }
+
+    /// Where to reach `id`: what discovery heard, else what was remembered.
+    pub fn addrs_for(&self, id: &DeviceId) -> Vec<SocketAddr> {
+        if let Some(p) = self.heard().get(id) {
+            return p.addrs.clone();
+        }
+        self.known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
             .unwrap_or_default()
     }
 

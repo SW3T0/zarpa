@@ -5,6 +5,7 @@
 //! definition. Field names are part of the public API: rename only with a new API version.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +98,22 @@ pub enum ErrorCode {
     NotFound,
     /// The request body is missing or malformed.
     InvalidRequest,
+    /// The device is paired but cannot be reached on the network.
+    DeviceUnreachable,
+    /// The device is not paired, or the other side does not trust this one.
+    DeviceNotPaired,
+    /// The receiver declined the transfer.
+    TransferRejected,
+    /// The transfer stopped before every file was verified and saved.
+    TransferIncomplete,
+    /// A received block did not match its hash.
+    BlockHashMismatch,
+    /// A received file did not match its hash.
+    FileHashMismatch,
+    /// A path is not allowed (outside the download folder, or malformed).
+    PathNotAllowed,
+    /// The receiver's disk is full.
+    DiskFull,
     /// The daemon failed in a way the client cannot fix.
     Internal,
     /// This platform does not support the requested feature yet.
@@ -127,6 +144,90 @@ impl ApiError {
             message: message.into(),
         }
     }
+}
+
+/// Body of `POST /v1/transfers`: send one file to a paired device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendRequest {
+    /// The receiving device.
+    pub device: DeviceId,
+    /// Absolute path of the file to send, on this machine.
+    pub path: PathBuf,
+}
+
+/// Which way a transfer goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// From this device.
+    Send,
+    /// To this device.
+    Receive,
+}
+
+/// Where a transfer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferState {
+    /// Reaching the other device and agreeing on the offer.
+    Connecting,
+    /// Blocks are moving.
+    Running,
+    /// Every file was verified and saved by the receiver.
+    Committed,
+    /// It stopped; see `error`.
+    Failed,
+}
+
+impl TransferState {
+    /// Whether the transfer has ended, well or not.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Committed | Self::Failed)
+    }
+}
+
+/// A transfer, as `GET /v1/transfers/{id}` and the event stream report it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferInfo {
+    /// The daemon's ID for this transfer.
+    pub id: String,
+    /// Send or receive.
+    pub direction: Direction,
+    /// The other device.
+    pub device: DeviceId,
+    /// File name as offered.
+    pub name: String,
+    /// Bytes in the transfer.
+    pub size: u64,
+    /// Bytes moved so far.
+    pub bytes: u64,
+    /// Where it is.
+    pub state: TransferState,
+    /// Where a received file was saved, once committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_to: Option<PathBuf>,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+/// Body of `GET /v1/transfers`, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferList {
+    /// Transfers since the daemon started.
+    pub transfers: Vec<TransferInfo>,
+}
+
+/// One message on the `GET /v1/events` Server-Sent Events stream. The SSE `event` field is the
+/// `type`; `data` is this value as JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// A transfer started, progressed or ended.
+    Transfer {
+        /// Its current state.
+        transfer: TransferInfo,
+    },
 }
 
 #[cfg(test)]

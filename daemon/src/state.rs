@@ -13,6 +13,7 @@ use crate::config::{default_name, Config};
 use crate::error::StartError;
 use crate::network::Network;
 use crate::secret::{open_identity, StoreChoice};
+use crate::transfers::Transfers;
 
 /// The running daemon's state. Shared by the API handlers.
 pub struct Daemon {
@@ -22,6 +23,8 @@ pub struct Daemon {
     pub config: Config,
     /// This device's identity.
     pub identity: Identity,
+    /// Transfers since the daemon started.
+    pub transfers: Transfers,
     trust: Arc<Mutex<TrustStore>>,
     network: OnceLock<Network>,
 }
@@ -58,6 +61,7 @@ impl Daemon {
             paths,
             config,
             identity,
+            transfers: Transfers::default(),
             trust: Arc::new(Mutex::new(trust)),
             network: OnceLock::new(),
         })
@@ -66,6 +70,14 @@ impl Daemon {
     /// Where the device key is kept.
     pub fn secret_store(&self) -> SecretStoreKind {
         self.config.secret_store
+    }
+
+    /// Where received files are saved.
+    pub fn download_dir(&self) -> std::path::PathBuf {
+        self.config
+            .download_dir
+            .clone()
+            .unwrap_or_else(|| self.paths.downloads.clone())
     }
 
     /// The trust list. A poisoned lock is recovered: the store keeps memory and disk consistent.

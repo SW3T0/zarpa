@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `zarpa` command.
 
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use zarpa::{output, Client, ClientError};
-use zarpa_core::api::{ApiError, ErrorBody, ErrorCode, TrustRequest};
+use zarpa_core::api::{
+    ApiError, ErrorBody, ErrorCode, Event, SendRequest, TransferInfo, TransferState, TrustRequest,
+};
 use zarpa_core::paths::Paths;
 
 /// Send files between your own devices. Talks to the zarpad daemon.
@@ -28,6 +33,13 @@ enum Command {
     Status,
     /// List your paired devices and which of them are online.
     Devices,
+    /// Send a file to a paired device. Exits 0 only once the other device verified and saved it.
+    Send {
+        /// The file to send.
+        file: PathBuf,
+        /// The device: its name, or the start of its ID (see `zarpa devices`).
+        device: String,
+    },
     /// Tools for testing; not part of the stable interface.
     #[command(hide = true, subcommand)]
     Debug(Debug),
@@ -85,6 +97,7 @@ async fn run(args: &Args) -> Result<String, ApiError> {
                 output::devices(&list)
             }
         }
+        Command::Send { file, device } => send(&client, file, device, args.json).await?,
         Command::Debug(Debug::Trust { id, name }) => {
             let id = id.parse().map_err(|_| {
                 ApiError::new(
@@ -104,6 +117,84 @@ async fn run(args: &Args) -> Result<String, ApiError> {
             }
         }
     })
+}
+
+async fn send(
+    client: &Client,
+    file: &PathBuf,
+    device: &str,
+    json: bool,
+) -> Result<String, ApiError> {
+    let api = |e: ClientError| e.to_api();
+    let path = std::fs::canonicalize(file).map_err(|e| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            format!("cannot open {}: {e}", file.display()),
+        )
+    })?;
+    let devices = client.devices().await.map_err(api)?;
+    let target =
+        output::find_device(&devices, device).map_err(|m| ApiError::new(ErrorCode::NotFound, m))?;
+    let (target_id, target_name) = (target.id, target.name.clone());
+
+    // Subscribe first, so no event of this transfer is missed.
+    let mut events = client.events().await.map_err(api)?;
+    let started = Instant::now();
+    let mut info = client
+        .send(&SendRequest {
+            device: target_id,
+            path,
+        })
+        .await
+        .map_err(api)?;
+    let show = !json && std::io::stderr().is_terminal();
+    while !info.state.is_final() {
+        match events.next().await.map_err(api)? {
+            Some(Event::Transfer { transfer }) if transfer.id == info.id => {
+                info = transfer;
+                if show {
+                    draw(&info, started);
+                }
+            }
+            Some(_) => {}
+            None => {
+                return Err(ApiError::new(
+                    ErrorCode::Internal,
+                    "zarpad stopped during the transfer",
+                ))
+            }
+        }
+    }
+    if show {
+        eprintln!();
+    }
+    finish(info, &target_name, started, json)
+}
+
+fn draw(info: &TransferInfo, started: Instant) {
+    let secs = started.elapsed().as_secs_f64().max(0.001);
+    let line = output::progress_line(&info.name, info.bytes, info.size, info.bytes as f64 / secs);
+    let mut err = std::io::stderr();
+    // \r and clear-to-end-of-line: redraw in place.
+    let _ = write!(err, "\r{line}\x1b[K");
+    let _ = err.flush();
+}
+
+fn finish(info: TransferInfo, to: &str, started: Instant, json: bool) -> Result<String, ApiError> {
+    if info.state != TransferState::Committed {
+        return Err(info.error.unwrap_or_else(|| {
+            ApiError::new(ErrorCode::TransferIncomplete, "the transfer did not finish")
+        }));
+    }
+    if json {
+        return Ok(to_json(&info) + "\n");
+    }
+    let secs = started.elapsed().as_secs_f64();
+    Ok(format!(
+        "Sent {} to {to}: {} in {secs:.1} s, verified by the receiver.\n",
+        info.name,
+        output::size(info.size)
+    ))
 }
 
 fn to_json(value: &impl Serialize) -> String {

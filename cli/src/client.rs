@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use zarpa_core::api::{
-    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, SelfInfo, TrustRequest, API_PREFIX,
+    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, Event, SelfInfo, SendRequest,
+    TransferInfo, TrustRequest, API_PREFIX,
 };
 
 /// Why a request to the daemon failed.
@@ -73,6 +74,26 @@ impl Client {
         self.post("/debug/trust", req).await
     }
 
+    /// Starts sending a file.
+    pub async fn send(&self, req: &SendRequest) -> Result<TransferInfo, ClientError> {
+        self.post("/transfers", req).await
+    }
+
+    /// Opens the live event stream. Events that happen after this returns are delivered.
+    pub async fn events(&self) -> Result<EventStream, ClientError> {
+        let response = self.open(&format!("{API_PREFIX}/events"), None).await?;
+        if !response.status().is_success() {
+            return Err(ClientError::Protocol(format!(
+                "HTTP status {} for the event stream",
+                response.status()
+            )));
+        }
+        Ok(EventStream {
+            body: response.into_body(),
+            buf: Vec::new(),
+        })
+    }
+
     /// `GET` an API path (without the `/v1` prefix) and decode the JSON answer.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         self.call(path, None).await
@@ -103,13 +124,30 @@ impl Client {
         }
     }
 
-    #[cfg(unix)]
     async fn request(
         &self,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ClientError> {
-        use http_body_util::{BodyExt, Full};
+        use http_body_util::BodyExt;
+        let response = self.open(path, body).await?;
+        let status = response.status().as_u16();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| ClientError::Protocol(e.to_string()))?
+            .to_bytes();
+        Ok((status, body.to_vec()))
+    }
+
+    #[cfg(unix)]
+    async fn open(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
+        use http_body_util::Full;
         use hyper::body::Bytes;
         use hyper_util::rt::TokioIo;
         use tokio::net::UnixStream;
@@ -134,23 +172,115 @@ impl Client {
             .header(hyper::header::HOST, "zarpad")
             .body(Full::new(Bytes::from(body.unwrap_or_default())))
             .map_err(|e| proto(&e))?;
-        let response = sender.send_request(request).await.map_err(|e| proto(&e))?;
-        let status = response.status().as_u16();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| proto(&e))?
-            .to_bytes();
-        Ok((status, body.to_vec()))
+        sender.send_request(request).await.map_err(|e| proto(&e))
     }
 
     #[cfg(not(unix))]
-    async fn request(
+    async fn open(
         &self,
         _path: &str,
         _body: Option<Vec<u8>>,
-    ) -> Result<(u16, Vec<u8>), ClientError> {
+    ) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
         Err(ClientError::Unsupported)
+    }
+}
+
+/// The daemon's Server-Sent Events stream, decoded into [`Event`]s.
+#[derive(Debug)]
+pub struct EventStream {
+    body: hyper::body::Incoming,
+    buf: Vec<u8>,
+}
+
+impl EventStream {
+    /// The next event; `Ok(None)` when the daemon closed the stream.
+    pub async fn next(&mut self) -> Result<Option<Event>, ClientError> {
+        use http_body_util::BodyExt;
+        loop {
+            while let Some(block) = take_block(&mut self.buf) {
+                if let Some(event) = parse_block(&block)? {
+                    return Ok(Some(event));
+                }
+            }
+            match self.body.frame().await {
+                None => return Ok(None),
+                Some(Err(e)) => return Err(ClientError::Protocol(e.to_string())),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        self.buf.extend_from_slice(&data);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Removes and returns the first complete SSE block (up to a blank line) from `buf`.
+///
+/// Works on bytes: a frame can end in the middle of a UTF-8 character, which is only decoded
+/// once its block is complete.
+fn take_block(buf: &mut Vec<u8>) -> Option<String> {
+    let (end, sep) = [&b"\r\n\r\n"[..], b"\n\n"]
+        .iter()
+        .filter_map(|sep| {
+            buf.windows(sep.len())
+                .position(|w| w == *sep)
+                .map(|i| (i, sep.len()))
+        })
+        .min()?;
+    let block = String::from_utf8_lossy(&buf[..end]).replace("\r\n", "\n");
+    buf.drain(..end + sep);
+    Some(block)
+}
+
+/// Decodes one SSE block; comments (keep-alives) and unknown events give `None`.
+fn parse_block(block: &str) -> Result<Option<Event>, ClientError> {
+    let data: Vec<&str> = block
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .map(|d| d.strip_prefix(' ').unwrap_or(d))
+        .collect();
+    if data.is_empty() {
+        return Ok(None);
+    }
+    match serde_json::from_str(&data.join("\n")) {
+        Ok(event) => Ok(Some(event)),
+        // An event type this client does not know yet.
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_blocks_are_split_and_keep_alives_skipped() {
+        let mut buf = b":\n\nevent: transfer\ndata: {\"type\":\"x\"}\n\nevent: tr".to_vec();
+        assert_eq!(take_block(&mut buf).as_deref(), Some(":"));
+        assert_eq!(parse_block(":").unwrap(), None);
+        let block = take_block(&mut buf).unwrap();
+        assert_eq!(block, "event: transfer\ndata: {\"type\":\"x\"}");
+        assert_eq!(
+            parse_block(&block).unwrap(),
+            None,
+            "unknown type is skipped"
+        );
+        assert_eq!(take_block(&mut buf), None);
+        assert_eq!(buf, b"event: tr");
+    }
+
+    #[test]
+    fn a_character_split_across_frames_survives() {
+        let whole = "data: ñ\n\n".as_bytes();
+        let split = whole.iter().position(|b| *b >= 0x80).unwrap() + 1;
+        let mut buf = whole[..split].to_vec();
+        assert_eq!(take_block(&mut buf), None);
+        buf.extend_from_slice(&whole[split..]);
+        assert_eq!(take_block(&mut buf).as_deref(), Some("data: ñ"));
+        let mut crlf = b"data: 1\r\n\r\nrest".to_vec();
+        assert_eq!(take_block(&mut crlf).as_deref(), Some("data: 1"));
+        assert_eq!(crlf, b"rest");
     }
 }

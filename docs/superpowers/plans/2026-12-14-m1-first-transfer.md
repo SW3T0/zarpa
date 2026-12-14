@@ -70,6 +70,12 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
   adds a key by hand on both sides. It stays as a documented manual method: typing the full 64-character ID on both
   devices is safe, only clumsy.
 - **Try it:** send a 2 GB file between the two daemons, or between two PCs on the LAN; compare `b3sum` of both copies.
+- Done 2026-12-14: 2 GiB between two release daemons on one Linux machine arrived identical (`sha256sum`), a
+  second send became `big (1).bin`, each daemon stayed under 45 MB of memory. 2 GiB took 4.8 s (about 430 MiB/s)
+  into a RAM folder and 5.5-16 s onto the SSD, where the disk and the final `fsync` set the pace. The loopback
+  benchmark (`cargo test --release -p zarpa-core throughput -- --ignored --nocapture`) gives about 300 MiB/s for
+  the engine against about 430 MiB/s for a bare QUIC stream; measuring a real LAN is M2. To reach a device without
+  mDNS, the daemon also keeps addresses learned another way (tests now, pairing in step 4).
 
 ### Step 4 — pairing (M1.4)
 

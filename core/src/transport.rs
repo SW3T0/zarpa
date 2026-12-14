@@ -124,6 +124,9 @@ pub trait Connection: Send + Sync + 'static {
 
     /// Closes the connection now.
     fn close(&self);
+
+    /// Whether the peer closed the connection because it does not trust this device.
+    fn refused_as_untrusted(&self) -> bool;
 }
 
 /// Where the endpoint listens.
@@ -276,6 +279,14 @@ impl Connection for IrohConn {
 
     fn close(&self) {
         self.conn.close(VarInt::from_u32(0), b"closed");
+    }
+
+    fn refused_as_untrusted(&self) -> bool {
+        matches!(
+            self.conn.close_reason(),
+            Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+                if close.error_code == VarInt::from_u32(CLOSE_UNTRUSTED)
+        )
     }
 }
 
@@ -436,6 +447,7 @@ mod tests {
             let (mut tx, _rx) = conn.open_stream().await.unwrap();
             let _ = tx.write_all(b"hello").await;
             assert!(timeout(SHORT, conn.accept_stream()).await.unwrap().is_err());
+            assert!(conn.refused_as_untrusted());
         }
         assert!(!acc.is_finished(), "accepted before being trusted");
 
