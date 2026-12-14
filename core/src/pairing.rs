@@ -156,7 +156,7 @@ pub struct Comparison {
 }
 
 /// The QR pairing data `B` shows (protocol §4.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct QrInvite {
     /// `B`'s device ID.
     pub id: DeviceId,
@@ -164,6 +164,16 @@ pub struct QrInvite {
     pub addrs: Vec<SocketAddr>,
     /// The one-time secret.
     pub secret: [u8; 16],
+}
+
+impl std::fmt::Debug for QrInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrInvite")
+            .field("id", &self.id)
+            .field("addrs", &self.addrs)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 impl QrInvite {
@@ -576,15 +586,19 @@ mod tests {
         assert_eq!(QrInvite::parse(&uri).unwrap(), invite);
         assert_eq!(QrInvite::parse(&format!("{uri}&later=1")).unwrap(), invite);
         let secret = data_encoding::BASE64URL_NOPAD.encode(&invite.secret);
-        for bad in [
+        for (case, bad) in [
             "https://example.com".to_string(),
             uri.replace("v=0", "v=1"),
             uri.replace(&secret, "AAAA"),
             uri.replace("192.168.0.5:4000", "nope"),
             format!("{uri}&s={secret}"),
             format!("{QR_PREFIX}v=0&s={secret}"),
-        ] {
-            assert!(QrInvite::parse(&bad).is_err(), "accepted {bad}");
+        ]
+        .iter()
+        .enumerate()
+        {
+            // The links hold a secret, so name the case by its index only.
+            assert!(QrInvite::parse(bad).is_err(), "accepted bad link #{case}");
         }
     }
 
