@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/). Entries are written from Conventional Commits; automatic generation by release-please is being set up.
 
+## [0.1.1](https://github.com/SW3T0/zarpa/compare/zarpa-v0.1.0...zarpa-v0.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ci:** drop the release-as pin after the 0.1.0 release ([#16](https://github.com/SW3T0/zarpa/issues/16)) ([0a22f6e](https://github.com/SW3T0/zarpa/commit/0a22f6e00505a6f109b99e8fc1bac66a40a9dc05))
+
 ## 0.1.0 (2026-10-31)
 
 
