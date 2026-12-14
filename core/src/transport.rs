@@ -14,7 +14,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use iroh::endpoint::{presets, RecvStream, SendStream, VarInt};
 use iroh::{
@@ -30,6 +30,8 @@ pub const ALPN_PAIR: &[u8] = b"zarpa-pair/0";
 
 /// QUIC close code sent when a connection is refused because of trust.
 const CLOSE_UNTRUSTED: u32 = 1;
+/// QUIC close code sent when a pairing connection arrives and no window takes it.
+const CLOSE_NO_WINDOW: u32 = 2;
 
 /// Errors from binding, accepting or dialing.
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +64,22 @@ pub trait TrustPolicy: Send + Sync + 'static {
 impl<F: Fn(&DeviceId) -> bool + Send + Sync + 'static> TrustPolicy for F {
     fn is_trusted(&self, id: &DeviceId) -> bool {
         self(id)
+    }
+}
+
+/// Takes pairing connections while a pairing window is open (protocol §4).
+///
+/// `offer` is called for every authenticated `zarpa-pair/0` connection. It keeps the
+/// connection (`Ok`) only if a window is open and has not served a connection yet, and must
+/// decide that atomically; otherwise it hands the connection back and the transport closes it.
+pub trait PairingGate: Send + Sync + 'static {
+    /// Takes `conn` for a pairing session, or gives it back.
+    fn offer(&self, conn: IrohConn) -> Result<(), IrohConn>;
+}
+
+impl<F: Fn(IrohConn) -> Result<(), IrohConn> + Send + Sync + 'static> PairingGate for F {
+    fn offer(&self, conn: IrohConn) -> Result<(), IrohConn> {
+        self(conn)
     }
 }
 
@@ -145,6 +163,7 @@ pub struct IrohTransport {
     endpoint: Endpoint,
     id: DeviceId,
     trust: Arc<dyn TrustPolicy>,
+    pairing: Arc<RwLock<Option<Arc<dyn PairingGate>>>>,
 }
 
 impl std::fmt::Debug for IrohTransport {
@@ -183,7 +202,48 @@ impl IrohTransport {
             endpoint,
             id,
             trust,
+            pairing: Arc::default(),
         })
+    }
+
+    /// Sets the extra data advertised over mDNS (protocol §3: the pairing flag and name).
+    /// iroh caps it at 245 bytes; longer data is not advertised.
+    pub fn advertise(&self, data: &str) {
+        match data.parse() {
+            Ok(data) => self.endpoint.set_user_data_for_address_lookup(Some(data)),
+            Err(_) => self.endpoint.set_user_data_for_address_lookup(None),
+        }
+    }
+
+    /// Sets who takes pairing connections. Without a gate, every one is refused.
+    pub fn set_pairing_gate(&self, gate: Arc<dyn PairingGate>) {
+        *self.pairing.write().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+
+    /// Dials `to` on [`ALPN_PAIR`]. No trust is needed: pairing is how trust starts. The
+    /// handshake still proves `to.id`.
+    pub async fn connect_pair(&self, to: &PeerAddr) -> Result<IrohConn, TransportError> {
+        let conn = self.dial(to, ALPN_PAIR).await?;
+        let remote = device_id(&conn.remote_id());
+        if remote != to.id {
+            conn.close(VarInt::from_u32(CLOSE_UNTRUSTED), b"wrong device");
+            return Err(TransportError::Connect("another device answered".into()));
+        }
+        Ok(IrohConn { conn, remote })
+    }
+
+    async fn dial(
+        &self,
+        to: &PeerAddr,
+        alpn: &[u8],
+    ) -> Result<iroh::endpoint::Connection, TransportError> {
+        let key = PublicKey::from_bytes(to.id.as_bytes())
+            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        let addr = EndpointAddr::from_parts(key, to.direct.iter().copied().map(TransportAddr::Ip));
+        self.endpoint
+            .connect(addr, alpn)
+            .await
+            .map_err(|e| TransportError::Connect(e.to_string()))
     }
 
     /// The underlying iroh endpoint, for discovery.
@@ -221,7 +281,24 @@ impl Transport for IrohTransport {
             if conn.alpn() == ALPN_TRANSFER && self.trust.is_trusted(&remote) {
                 return Ok(IrohConn { conn, remote });
             }
-            // Untrusted on `zarpa/0`, or a pairing attempt while no window is open.
+            if conn.alpn() == ALPN_PAIR {
+                let gate = self
+                    .pairing
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let conn = IrohConn { conn, remote };
+                let refused = match gate {
+                    Some(gate) => gate.offer(conn).err(),
+                    None => Some(conn),
+                };
+                if let Some(c) = refused {
+                    c.conn
+                        .close(VarInt::from_u32(CLOSE_NO_WINDOW), b"no pairing window");
+                }
+                continue;
+            }
+            // Untrusted on `zarpa/0`.
             conn.close(VarInt::from_u32(CLOSE_UNTRUSTED), b"untrusted");
         }
     }
@@ -230,14 +307,7 @@ impl Transport for IrohTransport {
         if !self.trust.is_trusted(&to.id) {
             return Err(TransportError::Untrusted);
         }
-        let key = PublicKey::from_bytes(to.id.as_bytes())
-            .map_err(|e| TransportError::Connect(e.to_string()))?;
-        let addr = EndpointAddr::from_parts(key, to.direct.iter().copied().map(TransportAddr::Ip));
-        let conn = self
-            .endpoint
-            .connect(addr, ALPN_TRANSFER)
-            .await
-            .map_err(|e| TransportError::Connect(e.to_string()))?;
+        let conn = self.dial(to, ALPN_TRANSFER).await?;
         // iroh has proven `to.id` in the handshake; check again, it costs nothing.
         let remote = device_id(&conn.remote_id());
         if remote != to.id || !self.trust.is_trusted(&remote) {
@@ -282,10 +352,21 @@ impl Connection for IrohConn {
     }
 
     fn refused_as_untrusted(&self) -> bool {
+        self.closed_with(CLOSE_UNTRUSTED)
+    }
+}
+
+impl IrohConn {
+    /// Whether the peer refused this pairing connection because no window took it.
+    pub fn refused_no_window(&self) -> bool {
+        self.closed_with(CLOSE_NO_WINDOW)
+    }
+
+    fn closed_with(&self, code: u32) -> bool {
         matches!(
             self.conn.close_reason(),
             Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
-                if close.error_code == VarInt::from_u32(CLOSE_UNTRUSTED)
+                if close.error_code == VarInt::from_u32(code)
         )
     }
 }
@@ -466,16 +547,45 @@ mod tests {
             let server = Arc::clone(&server);
             async move { server.accept().await.map(|c| c.remote_id()) }
         });
-        // Dial the pairing ALPN directly: even a trusted device gets nothing.
+        // Even a trusted device gets nothing on the pairing ALPN without a gate.
         let client = bind(1, &[id(2)]).await;
-        let key = PublicKey::from_bytes(to.id.as_bytes()).unwrap();
-        let addr = EndpointAddr::from_parts(key, to.direct.iter().copied().map(TransportAddr::Ip));
-        if let Ok(conn) = timeout(SHORT, client.endpoint().connect(addr, ALPN_PAIR))
-            .await
-            .unwrap()
-        {
-            let closed = timeout(T, conn.closed()).await.unwrap();
-            assert!(format!("{closed}").contains("untrusted"), "{closed}");
+        if let Ok(conn) = timeout(SHORT, client.connect_pair(&to)).await.unwrap() {
+            let _ = timeout(T, conn.accept_stream()).await.unwrap();
+            assert!(conn.refused_no_window());
+        }
+        assert!(!acc.is_finished(), "accept returned a pairing connection");
+        acc.abort();
+    }
+
+    /// The gate decides: here it takes one connection, like a window, and refuses the next.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_gate_takes_one_connection_per_window() {
+        let server = Arc::new(bind(2, &[]).await);
+        let to = addr_of(&server);
+        let (tx, mut taken) = tokio::sync::mpsc::channel(1);
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        server.set_pairing_gate(Arc::new(move |conn: IrohConn| {
+            if open.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                tx.try_send(conn).map_err(|e| e.into_inner())
+            } else {
+                Err(conn)
+            }
+        }));
+        let acc = tokio::spawn({
+            let server = Arc::clone(&server);
+            async move { server.accept().await.map(|c| c.remote_id()) }
+        });
+        let first = bind(1, &[]).await;
+        let _kept = timeout(T, first.connect_pair(&to)).await.unwrap().unwrap();
+        assert_eq!(
+            timeout(T, taken.recv()).await.unwrap().unwrap().remote_id(),
+            id(1)
+        );
+
+        let second = bind(3, &[]).await;
+        if let Ok(conn) = timeout(SHORT, second.connect_pair(&to)).await.unwrap() {
+            let _ = timeout(T, conn.accept_stream()).await.unwrap();
+            assert!(conn.refused_no_window());
         }
         assert!(!acc.is_finished(), "accept returned a pairing connection");
         acc.abort();

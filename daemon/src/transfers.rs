@@ -15,8 +15,6 @@ use crate::state::Daemon;
 
 /// Finished transfers kept for `GET /v1/transfers` (history arrives in M2).
 const KEEP_FINISHED: usize = 200;
-/// Events buffered for slow subscribers before they miss some.
-const EVENT_BUFFER: usize = 1024;
 
 /// The daemon's transfers since it started.
 #[derive(Debug)]
@@ -25,19 +23,13 @@ pub struct Transfers {
     events: broadcast::Sender<Event>,
 }
 
-impl Default for Transfers {
-    fn default() -> Self {
+impl Transfers {
+    /// An empty list that reports changes on `events`.
+    pub fn new(events: broadcast::Sender<Event>) -> Self {
         Self {
             list: Mutex::new(Vec::new()),
-            events: broadcast::channel(EVENT_BUFFER).0,
+            events,
         }
-    }
-}
-
-impl Transfers {
-    /// Follows every change from now on.
-    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
-        self.events.subscribe()
     }
 
     /// One transfer.

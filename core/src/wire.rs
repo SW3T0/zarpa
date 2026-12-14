@@ -176,13 +176,29 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
     w: &mut W,
     msg: &Message,
 ) -> Result<(), WireError> {
+    write_cbor(w, msg).await
+}
+
+/// Reads the next control message; `Ok(None)` if the peer finished the stream.
+pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Message>, WireError> {
+    read_cbor(r).await
+}
+
+/// Writes any CBOR message with the control-stream framing (also used by pairing, §4).
+pub async fn write_cbor<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    msg: &impl Serialize,
+) -> Result<(), WireError> {
     write_frame(w, &encode(msg)?).await?;
     w.flush().await?;
     Ok(())
 }
 
-/// Reads the next control message; `Ok(None)` if the peer finished the stream.
-pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Message>, WireError> {
+/// Reads the next CBOR message with the control-stream framing; `Ok(None)` at the end of the
+/// stream.
+pub async fn read_cbor<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
+    r: &mut R,
+) -> Result<Option<T>, WireError> {
     match read_frame(r, MAX_CONTROL_LEN).await? {
         Some(body) => decode(&body).map(Some),
         None => Ok(None),

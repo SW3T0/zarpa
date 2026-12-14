@@ -12,8 +12,12 @@ use zarpa_core::{DeviceId, FileSecretStore, Identity, SecretStore, TrustStore};
 use crate::config::{default_name, Config};
 use crate::error::StartError;
 use crate::network::Network;
+use crate::pairing::Pairing;
 use crate::secret::{open_identity, StoreChoice};
 use crate::transfers::Transfers;
+
+/// Events buffered for slow subscribers before they miss some.
+const EVENT_BUFFER: usize = 1024;
 
 /// The running daemon's state. Shared by the API handlers.
 pub struct Daemon {
@@ -25,6 +29,9 @@ pub struct Daemon {
     pub identity: Identity,
     /// Transfers since the daemon started.
     pub transfers: Transfers,
+    /// The pairing window and session.
+    pub pairing: Pairing,
+    events: tokio::sync::broadcast::Sender<zarpa_core::api::Event>,
     trust: Arc<Mutex<TrustStore>>,
     network: OnceLock<Network>,
 }
@@ -55,13 +62,16 @@ impl Daemon {
                 config
             }
         };
+        let events = tokio::sync::broadcast::channel(EVENT_BUFFER).0;
         let trust = TrustStore::open(paths.trust_list())
             .map_err(|e| StartError::State(format!("cannot open the trust list: {e}")))?;
         Ok(Self {
             paths,
             config,
             identity,
-            transfers: Transfers::default(),
+            transfers: Transfers::new(events.clone()),
+            pairing: Pairing::new(events.clone()),
+            events,
             trust: Arc::new(Mutex::new(trust)),
             network: OnceLock::new(),
         })
@@ -70,6 +80,11 @@ impl Daemon {
     /// Where the device key is kept.
     pub fn secret_store(&self) -> SecretStoreKind {
         self.config.secret_store
+    }
+
+    /// Follows every event (transfers, pairing) from now on.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<zarpa_core::api::Event> {
+        self.events.subscribe()
     }
 
     /// Where received files are saved.

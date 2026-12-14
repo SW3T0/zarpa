@@ -13,15 +13,25 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iroh::address_lookup::AddrFilter;
+use iroh::address_lookup::{AddrFilter, AddressLookup};
+use iroh::endpoint_info::EndpointInfo;
 use iroh::TransportAddr;
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
+
+use crate::pairing::parse_advertisement;
 use netdev::ipnet::IpNet;
 use tokio::task::JoinHandle;
 
 use crate::identity::DeviceId;
 use crate::transport::IrohTransport;
+
+/// How often devices already heard are read again from the mDNS cache.
+///
+/// iroh's mDNS stops reporting changes of a device to subscribers while that device is being
+/// resolved (when dialing it, for one); its cache still has them. Without this, a pairing window
+/// closed during a pairing attempt would look open for good.
+const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// mDNS service name: records look like `<endpoint id>._zarpa0._udp.local`.
 pub const SERVICE_NAME: &str = "zarpa0";
@@ -140,6 +150,37 @@ pub fn order_addrs(
     out
 }
 
+/// The addresses other devices can dial to reach sockets bound at `bound`, best first.
+///
+/// A socket bound to a specific address (as in tests on loopback) is reachable only there; one
+/// bound to `0.0.0.0` or `[::]` is reachable on every local address of that family. Link-local
+/// IPv6 addresses are left out (they need a scope ID), and so is loopback unless nothing else
+/// is bound.
+pub fn reachable_addrs(
+    bound: &[SocketAddr],
+    nets: &LocalNets,
+    exclude_virtual: bool,
+) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for b in bound {
+        if !b.ip().is_unspecified() {
+            out.push(*b);
+            continue;
+        }
+        for (net, _) in nets {
+            let ip = net.addr();
+            let link_local = matches!(ip, std::net::IpAddr::V6(v6) if v6.is_unicast_link_local());
+            if ip.is_ipv4() == b.is_ipv4() && !ip.is_loopback() && !link_local {
+                let addr = SocketAddr::new(ip, b.port());
+                if !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
+        }
+    }
+    order_addrs(&out, nets, exclude_virtual)
+}
+
 /// Discovery settings.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DiscoveryOptions {
@@ -155,6 +196,8 @@ pub struct Presence {
     pub addrs: Vec<SocketAddr>,
     /// When it was last heard, in seconds since the Unix epoch.
     pub last_seen: u64,
+    /// Its name, only while it advertises an open pairing window (protocol §3).
+    pub pairing: Option<String>,
 }
 
 type Seen = Arc<RwLock<HashMap<DeviceId, Presence>>>;
@@ -217,32 +260,29 @@ impl Discovery {
         let task = tokio::spawn({
             let seen = Arc::clone(&seen);
             async move {
-                while let Some(event) = events.next().await {
-                    let mut map = match seen.write() {
-                        Ok(map) => map,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    match event {
-                        DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                            if endpoint_info.endpoint_id == me {
-                                continue;
+                let mut refresh = tokio::time::interval(REFRESH);
+                loop {
+                    tokio::select! {
+                        event = events.next() => match event {
+                            Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
+                                if endpoint_info.endpoint_id != me {
+                                    record(&seen, &endpoint_info, exclude);
+                                }
                             }
-                            let id = DeviceId::from_bytes(*endpoint_info.endpoint_id.as_bytes());
-                            let heard: Vec<SocketAddr> =
-                                endpoint_info.ip_addrs().copied().collect();
-                            let addrs = order_addrs(&heard, &local_nets(), exclude);
-                            map.insert(
-                                id,
-                                Presence {
-                                    addrs,
-                                    last_seen: now(),
-                                },
-                            );
+                            Some(DiscoveryEvent::Expired { endpoint_id }) => {
+                                write(&seen).remove(&DeviceId::from_bytes(*endpoint_id.as_bytes()));
+                            }
+                            Some(_) => {}
+                            None => break,
+                        },
+                        _ = refresh.tick() => {
+                            let ids: Vec<DeviceId> = read(&seen).keys().copied().collect();
+                            for id in ids {
+                                if let Some(info) = cached(&mdns, &id).await {
+                                    record(&seen, &info, exclude);
+                                }
+                            }
                         }
-                        DiscoveryEvent::Expired { endpoint_id } => {
-                            map.remove(&DeviceId::from_bytes(*endpoint_id.as_bytes()));
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -252,11 +292,53 @@ impl Discovery {
 
     /// Every device currently heard, trusted or not.
     pub fn devices(&self) -> HashMap<DeviceId, Presence> {
-        match self.seen.read() {
-            Ok(map) => map.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        read(&self.seen).clone()
     }
+}
+
+fn read(seen: &Seen) -> std::sync::RwLockReadGuard<'_, HashMap<DeviceId, Presence>> {
+    seen.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write(seen: &Seen) -> std::sync::RwLockWriteGuard<'_, HashMap<DeviceId, Presence>> {
+    seen.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Stores what a device advertises; a changed advertisement counts as hearing it again.
+fn record(seen: &Seen, info: &EndpointInfo, exclude_virtual: bool) {
+    let id = DeviceId::from_bytes(*info.endpoint_id.as_bytes());
+    let heard: Vec<SocketAddr> = info.ip_addrs().copied().collect();
+    let addrs = order_addrs(&heard, &local_nets(), exclude_virtual);
+    let pairing = info
+        .data
+        .user_data()
+        .and_then(|d| parse_advertisement(d.as_ref(), &id));
+    let mut map = write(seen);
+    let last_seen = match map.get(&id) {
+        Some(old) if old.addrs == addrs && old.pairing == pairing => old.last_seen,
+        _ => now(),
+    };
+    map.insert(
+        id,
+        Presence {
+            addrs,
+            last_seen,
+            pairing,
+        },
+    );
+}
+
+/// What iroh's mDNS cache holds for a device right now, if anything.
+async fn cached(mdns: &MdnsAddressLookup, id: &DeviceId) -> Option<EndpointInfo> {
+    let endpoint = iroh::EndpointId::from_bytes(id.as_bytes()).ok()?;
+    let mut stream = mdns.resolve(endpoint)?;
+    // A cached entry comes at once; anything later is a fresh lookup this does not wait for.
+    let item = tokio::time::timeout(std::time::Duration::from_millis(50), stream.next())
+        .await
+        .ok()??
+        .ok()?;
+    Some(item.endpoint_info().clone())
 }
 
 fn now() -> u64 {
@@ -273,6 +355,24 @@ mod tests {
 
     fn sa(s: &str) -> SocketAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn reachable_addrs_expand_wildcards_and_keep_specific_binds() {
+        let nets: LocalNets = vec![
+            ("10.75.76.77/32".parse().unwrap(), AddrRank::Virtual),
+            ("192.168.0.50/24".parse().unwrap(), AddrRank::Physical),
+            ("127.0.0.1/8".parse().unwrap(), AddrRank::Loopback),
+            ("fe80::1/64".parse().unwrap(), AddrRank::Physical),
+        ];
+        let got = reachable_addrs(&[sa("0.0.0.0:7"), sa("[::]:8")], &nets, false);
+        assert_eq!(got, vec![sa("192.168.0.50:7"), sa("10.75.76.77:7")]);
+        let got = reachable_addrs(&[sa("0.0.0.0:7")], &nets, true);
+        assert_eq!(got, vec![sa("192.168.0.50:7")]);
+        assert_eq!(
+            reachable_addrs(&[sa("127.0.0.1:9")], &nets, false),
+            vec![sa("127.0.0.1:9")]
+        );
     }
 
     #[test]

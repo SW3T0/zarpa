@@ -10,8 +10,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use zarpa::{Client, ClientError};
 use zarpa_core::api::{
-    Direction, ErrorCode, Event, SendRequest, TransferInfo, TransferList, TransferState,
-    TrustRequest,
+    Direction, ErrorCode, Event, PairConnectRequest, PairingInfo, PairingState, SendRequest,
+    TransferInfo, TransferList, TransferState, TrustRequest,
 };
 use zarpa_core::paths::Paths;
 use zarpa_core::transport::BindScope;
@@ -417,6 +417,269 @@ async fn a_device_that_does_not_trust_us_is_reported_as_not_paired() {
         0
     );
     for r in [a, b] {
+        let _ = r.stop.send(());
+    }
+}
+
+/// A daemon with its network on loopback.
+async fn start_networked() -> Running {
+    let r = start().await;
+    zarpad::network::start(&r.daemon, BindScope::Loopback)
+        .await
+        .unwrap();
+    r
+}
+
+/// Lets `on` reach `other` without mDNS.
+fn learn(on: &Running, other: &Running) {
+    let addrs = other.daemon.network().unwrap().listening();
+    on.daemon
+        .network()
+        .unwrap()
+        .remember_addrs(other.daemon.identity.id(), addrs);
+}
+
+/// Waits on the event stream for a pairing state accepted by `done`.
+async fn pairing_until(
+    events: &mut zarpa::client::EventStream,
+    done: impl Fn(&PairingInfo) -> bool,
+) -> PairingInfo {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(Event::Pairing { pairing }) = events.next().await.unwrap() {
+                if done(&pairing) {
+                    return pairing;
+                }
+            }
+        }
+    })
+    .await
+    .expect("pairing did not reach the expected state within 15 s")
+}
+
+fn ended(p: &PairingInfo) -> bool {
+    matches!(p.state, PairingState::Paired | PairingState::Failed)
+}
+
+fn comparing(p: &PairingInfo) -> bool {
+    p.state == PairingState::Comparing
+}
+
+/// The step 4 "try it": pair by comparing codes, send, unpair, send again and read the error.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_by_code_then_send_then_unpair() {
+    let (a, b) = (start_networked().await, start_networked().await);
+    learn(&a, &b);
+    let (ca, cb) = (
+        Client::new(&a.daemon.paths.socket),
+        Client::new(&b.daemon.paths.socket),
+    );
+    let (mut ea, mut eb) = (ca.events().await.unwrap(), cb.events().await.unwrap());
+    let b_id = b.daemon.identity.id();
+    ca.pairing_open(false).await.unwrap();
+    cb.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&PairConnectRequest {
+        device: Some(b_id),
+        uri: None,
+    })
+    .await
+    .unwrap();
+
+    let (pa, pb) = (
+        pairing_until(&mut ea, comparing).await,
+        pairing_until(&mut eb, comparing).await,
+    );
+    let code = pa.code.clone().unwrap();
+    assert_eq!(code.len(), 7, "{code}");
+    assert_eq!(
+        pb.code.as_deref(),
+        Some(code.as_str()),
+        "both see the same code"
+    );
+    assert_eq!(pb.peer.as_ref().unwrap().id, a.daemon.identity.id());
+    assert!(
+        a.daemon.trust().list().next().is_none(),
+        "trusted before confirming"
+    );
+
+    ca.pairing_confirm(true).await.unwrap();
+    cb.pairing_confirm(true).await.unwrap();
+    let (pa, pb) = (
+        pairing_until(&mut ea, ended).await,
+        pairing_until(&mut eb, ended).await,
+    );
+    assert_eq!(pa.state, PairingState::Paired, "{pa:?}");
+    assert_eq!(pb.state, PairingState::Paired, "{pb:?}");
+    assert!(a.daemon.trust().is_trusted(&b_id));
+    assert!(b.daemon.trust().is_trusted(&a.daemon.identity.id()));
+    // The window is closed now: nothing more can connect.
+    assert_eq!(cb.pairing().await.unwrap().state, PairingState::Paired);
+
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("hi.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let started = ca
+        .send(&SendRequest {
+            device: b_id,
+            path: file.clone(),
+        })
+        .await
+        .unwrap();
+    let sent = wait_final(&mut ea, &started.id).await;
+    assert_eq!(sent.state, TransferState::Committed, "{sent:?}");
+
+    let renamed = ca.rename(&b_id, "Desk PC").await.unwrap();
+    assert_eq!(renamed.name, "Desk PC");
+    ca.unpair(&b_id).await.unwrap();
+    let again = ca
+        .send(&SendRequest {
+            device: b_id,
+            path: file,
+        })
+        .await;
+    assert!(matches!(again, Err(ClientError::Api(e)) if e.code == ErrorCode::DeviceNotPaired));
+    let twice = ca.unpair(&b_id).await;
+    assert!(matches!(twice, Err(ClientError::Api(e)) if e.code == ErrorCode::DeviceNotPaired));
+    for r in [a, b] {
+        let _ = r.stop.send(());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_rejected_on_one_side_pairs_nobody() {
+    let (a, b) = (start_networked().await, start_networked().await);
+    learn(&a, &b);
+    let (ca, cb) = (
+        Client::new(&a.daemon.paths.socket),
+        Client::new(&b.daemon.paths.socket),
+    );
+    let (mut ea, mut eb) = (ca.events().await.unwrap(), cb.events().await.unwrap());
+    ca.pairing_open(false).await.unwrap();
+    cb.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&PairConnectRequest {
+        device: Some(b.daemon.identity.id()),
+        uri: None,
+    })
+    .await
+    .unwrap();
+    pairing_until(&mut eb, comparing).await;
+    // B says the codes differ; A never answers, and still learns at once.
+    cb.pairing_confirm(false).await.unwrap();
+    let (pa, pb) = (
+        pairing_until(&mut ea, ended).await,
+        pairing_until(&mut eb, ended).await,
+    );
+    for p in [&pa, &pb] {
+        assert_eq!(p.state, PairingState::Failed, "{p:?}");
+        assert_eq!(
+            p.error.as_ref().unwrap().code,
+            ErrorCode::PairingCodeMismatch
+        );
+    }
+    assert!(a.daemon.trust().list().next().is_none());
+    assert!(b.daemon.trust().list().next().is_none());
+    for r in [a, b] {
+        let _ = r.stop.send(());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_by_qr_link_needs_the_current_secret() {
+    let (a, b) = (start_networked().await, start_networked().await);
+    let (ca, cb) = (
+        Client::new(&a.daemon.paths.socket),
+        Client::new(&b.daemon.paths.socket),
+    );
+    let (mut ea, mut eb) = (ca.events().await.unwrap(), cb.events().await.unwrap());
+
+    // A stale link (from an earlier window) is refused, and closes B's window.
+    let stale = cb.pairing_open(true).await.unwrap().qr_uri.unwrap();
+    let uri = cb.pairing_open(true).await.unwrap().qr_uri.unwrap();
+    assert_ne!(stale, uri);
+    ca.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&PairConnectRequest {
+        device: None,
+        uri: Some(stale),
+    })
+    .await
+    .unwrap();
+    let (pa, pb) = (
+        pairing_until(&mut ea, ended).await,
+        pairing_until(&mut eb, ended).await,
+    );
+    assert_eq!(pa.error.unwrap().code, ErrorCode::PairingCodeMismatch);
+    assert_eq!(pb.error.unwrap().code, ErrorCode::PairingCodeMismatch);
+
+    // The current link pairs without comparing codes.
+    let uri = cb.pairing_open(true).await.unwrap().qr_uri.unwrap();
+    ca.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&PairConnectRequest {
+        device: None,
+        uri: Some(uri),
+    })
+    .await
+    .unwrap();
+    let (pa, pb) = (
+        pairing_until(&mut ea, ended).await,
+        pairing_until(&mut eb, ended).await,
+    );
+    assert_eq!(pa.state, PairingState::Paired, "{pa:?}");
+    assert_eq!(pb.state, PairingState::Paired, "{pb:?}");
+    assert!(a.daemon.trust().is_trusted(&b.daemon.identity.id()));
+    for r in [a, b] {
+        let _ = r.stop.send(());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_serve_one_session_and_expire() {
+    let (a, b, c) = (
+        start_networked().await,
+        start_networked().await,
+        start_networked().await,
+    );
+    learn(&a, &b);
+    learn(&c, &b);
+    let (ca, cb, cc) = (
+        Client::new(&a.daemon.paths.socket),
+        Client::new(&b.daemon.paths.socket),
+        Client::new(&c.daemon.paths.socket),
+    );
+    let (mut eb, mut ec) = (cb.events().await.unwrap(), cc.events().await.unwrap());
+    let b_id = b.daemon.identity.id();
+    let to_b = PairConnectRequest {
+        device: Some(b_id),
+        uri: None,
+    };
+
+    // No window on B: A is told so.
+    let mut ea = ca.events().await.unwrap();
+    ca.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&to_b).await.unwrap();
+    let pa = pairing_until(&mut ea, ended).await;
+    assert_eq!(pa.error.unwrap().code, ErrorCode::PairingWindowClosed);
+
+    // B's window takes A; C, arriving second, is refused.
+    cb.pairing_open(false).await.unwrap();
+    ca.pairing_open(false).await.unwrap();
+    ca.pairing_connect(&to_b).await.unwrap();
+    pairing_until(&mut eb, comparing).await;
+    cc.pairing_open(false).await.unwrap();
+    cc.pairing_connect(&to_b).await.unwrap();
+    let pc = pairing_until(&mut ec, ended).await;
+    assert_eq!(pc.error.unwrap().code, ErrorCode::PairingWindowClosed);
+
+    // Connecting needs a window here too.
+    cb.pairing_close().await.unwrap();
+    let closed = cc.pairing_connect(&to_b).await;
+    assert!(matches!(closed, Err(ClientError::Api(e)) if e.code == ErrorCode::PairingWindowClosed));
+
+    // A window expires on its own, and its session ends with it.
+    zarpad::pairing::open_for(&b.daemon, false, Duration::from_millis(300)).unwrap();
+    let pb = pairing_until(&mut eb, ended).await;
+    assert_eq!(pb.error.unwrap().code, ErrorCode::PairingWindowClosed);
+    assert!(b.daemon.trust().list().next().is_none());
+    for r in [a, b, c] {
         let _ = r.stop.send(());
     }
 }

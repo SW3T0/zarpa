@@ -173,7 +173,7 @@ fn parse(bytes: &[u8]) -> Result<BTreeMap<DeviceId, TrustedDevice>> {
 /// Peer-supplied names are untrusted: strip control and invisible characters, cap the length,
 /// then trim (so the result never ends in whitespace), and fall back to a name derived from
 /// the ID when nothing is left.
-fn sanitize_name(name: &str, id: &DeviceId) -> String {
+pub fn sanitize_name(name: &str, id: &DeviceId) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| !c.is_control() && !is_invisible_format(*c))

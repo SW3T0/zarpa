@@ -8,15 +8,17 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{self, KeepAlive, Sse};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use tokio::sync::broadcast::error::RecvError;
 use zarpa_core::api::{
-    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, Event, SelfInfo, SendRequest,
+    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, Event, PairConfirmRequest,
+    PairConnectRequest, PairingInfo, PairingRequest, RenameRequest, SelfInfo, SendRequest,
     TransferInfo, TransferList, TrustRequest,
 };
 
+use crate::pairing;
 use crate::state::Daemon;
 use crate::transfers::start_send;
 
@@ -25,6 +27,16 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
     Router::new()
         .route("/v1/self", get(get_self))
         .route("/v1/devices", get(get_devices))
+        .route(
+            "/v1/devices/{id}",
+            delete(delete_device).patch(patch_device),
+        )
+        .route(
+            "/v1/pairing",
+            get(get_pairing).post(post_pairing).delete(delete_pairing),
+        )
+        .route("/v1/pairing/connect", post(post_pairing_connect))
+        .route("/v1/pairing/confirm", post(post_pairing_confirm))
         .route("/v1/transfers", post(post_transfer).get(get_transfers))
         .route("/v1/transfers/{id}", get(get_transfer))
         .route("/v1/events", get(get_events))
@@ -82,6 +94,130 @@ fn error(
     )
 }
 
+type Failure = (StatusCode, Json<ErrorBody>);
+
+/// The HTTP status for an error code.
+fn status_of(code: ErrorCode) -> StatusCode {
+    match code {
+        ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::NotFound | ErrorCode::DeviceNotPaired => StatusCode::NOT_FOUND,
+        ErrorCode::DeviceUnreachable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::PairingWindowClosed => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn fail(e: ApiError) -> Failure {
+    (status_of(e.code), Json(ErrorBody { error: e }))
+}
+
+fn body<T>(body: Result<Json<T>, JsonRejection>, expected: &str) -> Result<T, Failure> {
+    body.map(|Json(t)| t).map_err(|e| {
+        error(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            format!("expected {expected}: {}", e.body_text()),
+        )
+    })
+}
+
+/// Unpairs a device: it can no longer send to or receive from this one.
+async fn delete_device(
+    State(d): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Failure> {
+    let id = pairing::parse_id(&id).map_err(fail)?;
+    let removed = d.trust().remove(&id).map_err(|e| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Internal,
+            format!("cannot save the trust list: {e}"),
+        )
+    })?;
+    if removed {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::DeviceNotPaired,
+            "that device is not paired with this one",
+        ))
+    }
+}
+
+/// Renames a paired device, on this device only.
+async fn patch_device(
+    State(d): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    req: Result<Json<RenameRequest>, JsonRejection>,
+) -> ApiResult<DeviceInfo> {
+    let id = pairing::parse_id(&id).map_err(fail)?;
+    let req = body(req, "{\"name\": …}")?;
+    let mut trust = d.trust();
+    let renamed = trust.rename(&id, &req.name).map_err(|e| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Internal,
+            format!("cannot save the trust list: {e}"),
+        )
+    })?;
+    let device = trust.get(&id).filter(|_| renamed).ok_or_else(|| {
+        error(
+            StatusCode::NOT_FOUND,
+            ErrorCode::DeviceNotPaired,
+            "that device is not paired with this one",
+        )
+    })?;
+    let presence = d.network().and_then(|n| n.heard().get(&id).cloned());
+    Ok(Json(DeviceInfo {
+        id: device.id,
+        name: device.name.clone(),
+        paired_at: device.paired_at,
+        online: presence.is_some(),
+        addrs: presence
+            .as_ref()
+            .map(|p| p.addrs.clone())
+            .unwrap_or_default(),
+        last_seen: presence.map(|p| p.last_seen),
+    }))
+}
+
+async fn get_pairing(State(d): State<Arc<Daemon>>) -> Json<PairingInfo> {
+    Json(pairing::info(&d))
+}
+
+/// Opens a pairing window for 2 minutes (replacing any open one).
+async fn post_pairing(
+    State(d): State<Arc<Daemon>>,
+    req: Result<Json<PairingRequest>, JsonRejection>,
+) -> ApiResult<PairingInfo> {
+    let req = body(req, "{\"qr\": true|false}")?;
+    pairing::open(&d, req.qr).map(Json).map_err(fail)
+}
+
+async fn delete_pairing(State(d): State<Arc<Daemon>>) -> Json<PairingInfo> {
+    Json(pairing::close(&d))
+}
+
+async fn post_pairing_connect(
+    State(d): State<Arc<Daemon>>,
+    req: Result<Json<PairConnectRequest>, JsonRejection>,
+) -> ApiResult<PairingInfo> {
+    let req = body(
+        req,
+        "{\"device\": <64 hex>} or {\"uri\": \"zarpa://pair?…\"}",
+    )?;
+    pairing::connect(&d, req).map(Json).map_err(fail)
+}
+
+async fn post_pairing_confirm(
+    State(d): State<Arc<Daemon>>,
+    req: Result<Json<PairConfirmRequest>, JsonRejection>,
+) -> ApiResult<PairingInfo> {
+    let req = body(req, "{\"accepted\": true|false}")?;
+    pairing::confirm(&d, req.accepted).map(Json).map_err(fail)
+}
+
 /// Starts sending a file; follow it with `GET /v1/events` or `GET /v1/transfers/{id}`.
 async fn post_transfer(
     State(d): State<Arc<Daemon>>,
@@ -135,7 +271,7 @@ async fn get_transfer(
 async fn get_events(
     State(d): State<Arc<Daemon>>,
 ) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
-    let rx = d.transfers.subscribe();
+    let rx = d.subscribe();
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
@@ -151,6 +287,7 @@ async fn get_events(
 fn to_sse(event: &Event) -> sse::Event {
     let name = match event {
         Event::Transfer { .. } => "transfer",
+        Event::Pairing { .. } => "pairing",
     };
     let data = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
     sse::Event::default().event(name).data(data)

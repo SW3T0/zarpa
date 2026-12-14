@@ -102,6 +102,10 @@ pub enum ErrorCode {
     DeviceUnreachable,
     /// The device is not paired, or the other side does not trust this one.
     DeviceNotPaired,
+    /// No pairing window is open on the other device, or it already served a connection.
+    PairingWindowClosed,
+    /// The pairing code or proof did not match, or a user did not confirm it.
+    PairingCodeMismatch,
     /// The receiver declined the transfer.
     TransferRejected,
     /// The transfer stopped before every file was verified and saved.
@@ -218,6 +222,94 @@ pub struct TransferList {
     pub transfers: Vec<TransferInfo>,
 }
 
+/// Body of `POST /v1/pairing`: open a pairing window for 2 minutes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingRequest {
+    /// Also show a QR pairing link (protocol §4.1).
+    #[serde(default)]
+    pub qr: bool,
+}
+
+/// Where pairing is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    /// No window is open.
+    Closed,
+    /// A window is open, waiting for a device to connect or to be chosen.
+    Open,
+    /// Exchanging keys with a device.
+    Connecting,
+    /// Both screens show `code`; waiting for both users to confirm.
+    Comparing,
+    /// Done: `peer` is now a paired device. The window is closed.
+    Paired,
+    /// It failed; see `error`. The window is closed.
+    Failed,
+}
+
+/// A device in a pairing: the other side, or one advertising an open window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingPeer {
+    /// Its device ID (proven only once connected).
+    pub id: DeviceId,
+    /// Its name, as it advertises it.
+    pub name: String,
+    /// Where it was heard, best first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<SocketAddr>,
+}
+
+/// Body of `GET /v1/pairing` and of `pairing` events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingInfo {
+    /// Where pairing is.
+    pub state: PairingState,
+    /// When the window closes, seconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// The QR pairing link, when the window was opened with `qr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_uri: Option<String>,
+    /// The device being paired with, once connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PairingPeer>,
+    /// The 6-digit code to compare, as `123 456`, while comparing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+    /// Devices on the LAN with a pairing window open right now (only in `GET`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nearby: Vec<PairingPeer>,
+}
+
+/// Body of `POST /v1/pairing/connect`: pair with a nearby device, or through a QR link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairConnectRequest {
+    /// A device from `nearby` (code comparison).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceId>,
+    /// A `zarpa://pair?…` link from the other device's QR code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+}
+
+/// Body of `POST /v1/pairing/confirm`: whether this device shows the same code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairConfirmRequest {
+    /// The codes match.
+    pub accepted: bool,
+}
+
+/// Body of `PATCH /v1/devices/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameRequest {
+    /// The new name to show for the device on this one.
+    pub name: String,
+}
+
 /// One message on the `GET /v1/events` Server-Sent Events stream. The SSE `event` field is the
 /// `type`; `data` is this value as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +319,11 @@ pub enum Event {
     Transfer {
         /// Its current state.
         transfer: TransferInfo,
+    },
+    /// Pairing changed state.
+    Pairing {
+        /// Its current state (without `nearby`).
+        pairing: PairingInfo,
     },
 }
 

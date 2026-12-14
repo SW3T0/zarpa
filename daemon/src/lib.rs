@@ -6,6 +6,7 @@ pub mod api;
 pub mod config;
 pub mod error;
 pub mod network;
+pub mod pairing;
 pub mod secret;
 pub mod server;
 pub mod state;

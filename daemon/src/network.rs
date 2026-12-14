@@ -50,6 +50,12 @@ impl Network {
         } else {
             None
         };
+        transport.set_pairing_gate({
+            let daemon = Arc::downgrade(daemon);
+            Arc::new(move |conn| crate::pairing::offer(&daemon, conn))
+        });
+        // Nothing to hide yet, but a stale advertisement from a crash must not linger.
+        transport.advertise(zarpa_core::pairing::ADVERTISEMENT_CLOSED);
         let accept_task = tokio::spawn({
             let transport = transport.clone();
             // Weak: the daemon owns this task through `Network`.

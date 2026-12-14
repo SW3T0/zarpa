@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+mod pair;
+
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use zarpa::{output, Client, ClientError};
@@ -39,6 +41,30 @@ enum Command {
         file: PathBuf,
         /// The device: its name, or the start of its ID (see `zarpa devices`).
         device: String,
+    },
+    /// Pair with another of your devices. Run it on both, then compare the 6-digit code.
+    Pair {
+        /// Pair with this nearby device (name or start of its ID) instead of choosing from a list.
+        #[arg(conflicts_with_all = ["qr", "uri"])]
+        device: Option<String>,
+        /// Show a pairing link for the other device to open (QR in the phone apps).
+        #[arg(long, conflicts_with = "uri")]
+        qr: bool,
+        /// Pair using a link shown by the other device's `zarpa pair --qr`.
+        #[arg(long, value_name = "LINK")]
+        uri: Option<String>,
+    },
+    /// Forget a paired device. It can no longer send to or receive from this one.
+    Unpair {
+        /// The device: its name, or the start of its ID.
+        device: String,
+    },
+    /// Change the name this device shows for a paired device.
+    Rename {
+        /// The device: its name, or the start of its ID.
+        device: String,
+        /// The new name.
+        name: String,
     },
     /// Tools for testing; not part of the stable interface.
     #[command(hide = true, subcommand)]
@@ -98,6 +124,46 @@ async fn run(args: &Args) -> Result<String, ApiError> {
             }
         }
         Command::Send { file, device } => send(&client, file, device, args.json).await?,
+        Command::Pair { device, qr, uri } => {
+            let target = match (device, qr, uri) {
+                (Some(d), _, _) => pair::Target::Device(d.clone()),
+                (_, true, _) => pair::Target::ShowQr,
+                (_, _, Some(u)) => pair::Target::Uri(u.clone()),
+                _ => pair::Target::Interactive,
+            };
+            let info = pair::run(&client, target).await?;
+            if args.json {
+                to_json(&info) + "\n"
+            } else {
+                let peer = info.peer.map(|p| p.name).unwrap_or_default();
+                format!("Paired with {peer}. Send it files with: zarpa send <file> \"{peer}\"\n")
+            }
+        }
+        Command::Unpair { device } => {
+            let devices = client.devices().await.map_err(api)?;
+            let d = output::find_device(&devices, device)
+                .map_err(|m| ApiError::new(ErrorCode::NotFound, m))?;
+            client.unpair(&d.id).await.map_err(api)?;
+            if args.json {
+                "{}\n".to_string()
+            } else {
+                format!(
+                    "Unpaired {}. To use it again, pair again with: zarpa pair\n",
+                    d.name
+                )
+            }
+        }
+        Command::Rename { device, name } => {
+            let devices = client.devices().await.map_err(api)?;
+            let d = output::find_device(&devices, device)
+                .map_err(|m| ApiError::new(ErrorCode::NotFound, m))?;
+            let renamed = client.rename(&d.id, name).await.map_err(api)?;
+            if args.json {
+                to_json(&renamed) + "\n"
+            } else {
+                format!("Renamed {} to {}.\n", d.name, renamed.name)
+            }
+        }
         Command::Debug(Debug::Trust { id, name }) => {
             let id = id.parse().map_err(|_| {
                 ApiError::new(

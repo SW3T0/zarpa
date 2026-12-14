@@ -25,6 +25,13 @@ S=$XDG_RUNTIME_DIR/zarpa/zarpad.sock
 | `POST /v1/transfers` | Send a file: `{"device": "<64 hex>", "path": "/absolute/path"}`. Answers `202` with the transfer |
 | `GET /v1/transfers` | Transfers since the daemon started, newest first |
 | `GET /v1/transfers/{id}` | One transfer |
+| `DELETE /v1/devices/{id}` | Unpair a device (`204`) |
+| `PATCH /v1/devices/{id}` | Rename a paired device on this device: `{"name": "Desk PC"}` |
+| `GET /v1/pairing` | The pairing state, plus `nearby`: devices on the LAN with a window open |
+| `POST /v1/pairing` | Open a pairing window for 2 minutes: `{"qr": false}`; with `true` the answer has a `qr_uri` |
+| `DELETE /v1/pairing` | Close the window |
+| `POST /v1/pairing/connect` | Pair with `{"device": "<64 hex>"}` from `nearby`, or `{"uri": "zarpa://pair?…"}` |
+| `POST /v1/pairing/confirm` | `{"accepted": true}` once this screen shows the same code as the other one |
 | `GET /v1/events` | Live events as Server-Sent Events |
 
 Errors are `{"error": {"code": "…", "message": "…"}}` with a stable code (design spec §10). `POST /v1/transfers`
@@ -51,15 +58,26 @@ name, so `committed` is the one state that means "it arrived".
 
 Received transfers also carry `saved_to`, the path of the saved file.
 
+## Pairing
+
+Pairing needs a window open on **both** devices (protocol §4). A window lasts 2 minutes and serves one
+session; it closes on success, on failure and when it expires. The state goes `open` → `connecting` →
+`comparing` (both screens show `code`, such as `"482 913"`) → `paired`, or ends `failed` with an `error`
+(`PAIRING_CODE_MISMATCH`, `PAIRING_WINDOW_CLOSED`). The QR method skips `comparing`. A device becomes trusted
+only when both users confirmed the same code, or the QR proof matched.
+
 ## Events
 
 `GET /v1/events` streams every change from the moment it is opened. Each event has an SSE `event` name and a
-JSON `data` line; every transfer event carries the transfer's whole current state, so a client that misses
+JSON `data` line; every transfer and pairing event carries the whole current state, so a client that misses
 some can always catch up with the next one. Lines starting with `:` are keep-alives.
 
 ```text
 event: transfer
 data: {"type":"transfer","transfer":{"id":"6f1c…","state":"running","bytes":41943040,…}}
+
+event: pairing
+data: {"type":"pairing","pairing":{"state":"comparing","code":"482 913","peer":{"id":"…","name":"Laptop"},…}}
 ```
 
 To follow a send without missing its first events, open the stream **before** posting the transfer; this is

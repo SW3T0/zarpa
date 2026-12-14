@@ -87,6 +87,12 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
 - Tests: mismatching codes, wrong QR secret, expired window, a second connection in the same window, unknown key on
   `zarpa/0`, unpair then send fails with `DEVICE_NOT_PAIRED`.
 - **Try it:** pair two daemons by comparing codes, send a file, unpair, send again and read the error.
+- Done 2026-12-14: two release daemons on one Linux machine found each other over mDNS, `zarpa pair <id>` on one
+  and `zarpa pair` on the other showed the same code, both confirmed and the file sent. After `zarpa unpair` the
+  sender no longer lists the device, and a send from the other side is refused with "the other device does not
+  trust this one". Found on the way: while iroh resolves a device (any dial), its mDNS stops reporting that
+  device's changes to subscribers, so a closed window looked open for good; discovery now rereads the mDNS cache
+  for heard devices every 2 s. `zarpa pair` with no window on the other side fails after 10 s with a hint.
 
 ### Step 5 — first-version polish (M1 done)
 

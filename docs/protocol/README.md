@@ -46,6 +46,10 @@ integrity follows ADR-0008.
 - The advertisement MUST NOT contain the display name, a user name or a device model, except while a
   pairing window is open (§4). During a window it carries the flag `pairing=1` and the display name; both
   MUST be removed when the window closes.
+- Both travel in iroh's user-data TXT attribute: `pairing=1;<display name>` while a window is open (cut to
+  245 bytes at a character boundary), and `pairing=0` otherwise. A device writes `pairing=0` rather than
+  removing the attribute, so that no stale name survives in other devices' caches. Receivers sanitize the
+  name as in §2.
 - Receivers of an advertisement MUST treat every field as untrusted; an advertised device ID is only a
   hint to dial, and is proven by the TLS handshake.
 
@@ -55,6 +59,12 @@ Pairing is the only way an unknown key becomes trusted. It runs on `zarpa-pair/0
 **pairing window**: opened by a person on the device, at most 2 minutes long, closed on success, on
 cancel and on any failed or rejected attempt.
 
+Messages are CBOR maps with a `type` key, framed as on the control stream (§5.0), on one bidirectional stream
+opened by `A`. A connection that arrives while no window is open, or after the window already took one, is
+closed with QUIC application code 2 (`no pairing window`); `A` reports `PAIRING_WINDOW_CLOSED`. Either side
+can end the exchange with `PairFailed { code }`. Each side finishes its half of the stream after its last
+message and waits for the peer's half to finish before closing, as in §5.0.
+
 Below, `A` is the device that dials and `B` the device that accepts. `id_A` and `id_B` are the keys
 authenticated in the TLS handshake. `H(context, data)` is BLAKE3 in key-derivation mode with the given
 context string. `||` is concatenation.
@@ -63,7 +73,8 @@ context string. `||` is concatenation.
 
 1. `B` opens a window and shows a QR code with the URI
    `zarpa://pair?v=0&id=<id_B hex>&addr=<addresses>&s=<secret>`, where `secret` is 16 random bytes
-   (base64url, no padding), fresh for this window.
+   (base64url, no padding), fresh for this window, and `addresses` is a comma-separated list of at most 16
+   socket addresses (`192.168.0.5:4000,[fd00::5]:4000`). Readers ignore fields they do not know.
 2. `A` scans it and dials `B` on `zarpa-pair/0`, **expecting key `id_B`** (the dial fails otherwise).
 3. `A` sends `PairProof { proof, name }` with
    `proof = H("zarpa pair qr v0", secret || id_A || id_B)`.

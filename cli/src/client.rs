@@ -3,12 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+use hyper::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use zarpa_core::api::{
-    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, Event, SelfInfo, SendRequest,
+    ApiError, DeviceInfo, DeviceList, ErrorBody, ErrorCode, Event, PairConfirmRequest,
+    PairConnectRequest, PairingInfo, PairingRequest, RenameRequest, SelfInfo, SendRequest,
     TransferInfo, TrustRequest, API_PREFIX,
 };
+use zarpa_core::DeviceId;
 
 /// Why a request to the daemon failed.
 #[derive(Debug, thiserror::Error)]
@@ -79,9 +82,53 @@ impl Client {
         self.post("/transfers", req).await
     }
 
+    /// Opens a pairing window for 2 minutes.
+    pub async fn pairing_open(&self, qr: bool) -> Result<PairingInfo, ClientError> {
+        self.post("/pairing", &PairingRequest { qr }).await
+    }
+
+    /// The pairing state and the devices nearby with a window open.
+    pub async fn pairing(&self) -> Result<PairingInfo, ClientError> {
+        self.get("/pairing").await
+    }
+
+    /// Closes the pairing window.
+    pub async fn pairing_close(&self) -> Result<PairingInfo, ClientError> {
+        self.call(Method::DELETE, "/pairing", None).await
+    }
+
+    /// Starts pairing with a nearby device or through a QR link.
+    pub async fn pairing_connect(
+        &self,
+        req: &PairConnectRequest,
+    ) -> Result<PairingInfo, ClientError> {
+        self.post("/pairing/connect", req).await
+    }
+
+    /// Answers whether this device shows the same code.
+    pub async fn pairing_confirm(&self, accepted: bool) -> Result<PairingInfo, ClientError> {
+        self.post("/pairing/confirm", &PairConfirmRequest { accepted })
+            .await
+    }
+
+    /// Unpairs a device.
+    pub async fn unpair(&self, id: &DeviceId) -> Result<(), ClientError> {
+        self.call(Method::DELETE, &format!("/devices/{id}"), None)
+            .await
+    }
+
+    /// Renames a paired device on this device.
+    pub async fn rename(&self, id: &DeviceId, name: &str) -> Result<DeviceInfo, ClientError> {
+        let body = encode(&RenameRequest { name: name.into() })?;
+        self.call(Method::PATCH, &format!("/devices/{id}"), Some(body))
+            .await
+    }
+
     /// Opens the live event stream. Events that happen after this returns are delivered.
     pub async fn events(&self) -> Result<EventStream, ClientError> {
-        let response = self.open(&format!("{API_PREFIX}/events"), None).await?;
+        let response = self
+            .open(Method::GET, &format!("{API_PREFIX}/events"), None)
+            .await?;
         if !response.status().is_success() {
             return Err(ClientError::Protocol(format!(
                 "HTTP status {} for the event stream",
@@ -96,7 +143,7 @@ impl Client {
 
     /// `GET` an API path (without the `/v1` prefix) and decode the JSON answer.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.call(path, None).await
+        self.call(Method::GET, path, None).await
     }
 
     /// `POST` a JSON body to an API path (without the `/v1` prefix) and decode the answer.
@@ -105,18 +152,23 @@ impl Client {
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, ClientError> {
-        let body = serde_json::to_vec(body).map_err(|e| ClientError::Protocol(e.to_string()))?;
-        self.call(path, Some(body)).await
+        let body = encode(body)?;
+        self.call(Method::POST, path, Some(body)).await
     }
 
     async fn call<T: DeserializeOwned>(
         &self,
+        method: Method,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<T, ClientError> {
-        let (status, body) = self.request(&format!("{API_PREFIX}{path}"), body).await?;
+        let (status, body) = self
+            .request(method, &format!("{API_PREFIX}{path}"), body)
+            .await?;
         if (200..300).contains(&status) {
-            return serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()));
+            // `204 No Content` decodes as `()`.
+            let body: &[u8] = if body.is_empty() { b"null" } else { &body };
+            return serde_json::from_slice(body).map_err(|e| ClientError::Protocol(e.to_string()));
         }
         match serde_json::from_slice::<ErrorBody>(&body) {
             Ok(err) => Err(ClientError::Api(err.error)),
@@ -126,11 +178,12 @@ impl Client {
 
     async fn request(
         &self,
+        method: Method,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ClientError> {
         use http_body_util::BodyExt;
-        let response = self.open(path, body).await?;
+        let response = self.open(method, path, body).await?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
@@ -144,6 +197,7 @@ impl Client {
     #[cfg(unix)]
     async fn open(
         &self,
+        method: Method,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
@@ -162,12 +216,10 @@ impl Client {
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        let builder = match body {
-            Some(_) => {
-                hyper::Request::post(path).header(hyper::header::CONTENT_TYPE, "application/json")
-            }
-            None => hyper::Request::get(path),
-        };
+        let mut builder = hyper::Request::builder().method(method).uri(path);
+        if body.is_some() {
+            builder = builder.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
         let request = builder
             .header(hyper::header::HOST, "zarpad")
             .body(Full::new(Bytes::from(body.unwrap_or_default())))
@@ -178,11 +230,16 @@ impl Client {
     #[cfg(not(unix))]
     async fn open(
         &self,
+        _method: Method,
         _path: &str,
         _body: Option<Vec<u8>>,
     ) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
         Err(ClientError::Unsupported)
     }
+}
+
+fn encode(body: &impl Serialize) -> Result<Vec<u8>, ClientError> {
+    serde_json::to_vec(body).map_err(|e| ClientError::Protocol(e.to_string()))
 }
 
 /// The daemon's Server-Sent Events stream, decoded into [`Event`]s.
