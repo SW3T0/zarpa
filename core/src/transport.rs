@@ -443,10 +443,12 @@ mod tests {
         // The handshake completes, then the server closes the connection. Use it the way real
         // code does, so the client sees the refusal. (Dropping it unused while the close is in
         // flight leaves iroh 1.7 unable to reach that peer again for 30 s.)
+        // The refusal can arrive before the stream opens (seen on macOS) or after.
         if let Ok(conn) = timeout(SHORT, client.connect(&to)).await.unwrap() {
-            let (mut tx, _rx) = conn.open_stream().await.unwrap();
-            let _ = tx.write_all(b"hello").await;
-            assert!(timeout(SHORT, conn.accept_stream()).await.unwrap().is_err());
+            if let Ok((mut tx, _rx)) = conn.open_stream().await {
+                let _ = tx.write_all(b"hello").await;
+                assert!(timeout(SHORT, conn.accept_stream()).await.unwrap().is_err());
+            }
             assert!(conn.refused_as_untrusted());
         }
         assert!(!acc.is_finished(), "accepted before being trusted");
