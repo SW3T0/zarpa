@@ -2,9 +2,9 @@
 
 **Right-click a file, pick one of your devices, done.**
 
-Zarpa is an open-source, cross-platform file transfer tool for Windows, macOS, Linux, Android and iOS.
-No accounts, no cloud, end-to-end encrypted, built to saturate your link and to be driven by
-humans *and* AI agents.
+Zarpa is an open-source, cross-platform file transfer tool for Linux, iOS, Windows, macOS and Android.
+No accounts, no cloud, end-to-end encrypted between your own paired devices, fast enough to fill your
+local network, and built to be driven by humans *and* AI agents.
 
 > **Status: pre-alpha (design phase).** Nothing is installable yet. Follow the
 > [roadmap](#roadmap) or read the [design](docs/superpowers/specs/2026-10-30-zarpa-design.md).
@@ -24,9 +24,11 @@ work beyond your LAN + a first-class API and MCP server for agents.
 
 ## Planned features
 
-- Context menu / share sheet on every OS: *Send with Zarpa* -> choose a device.
-- Zero configuration after a one-time pairing; Ed25519 device identity, QUIC + TLS 1.3.
-- Parallel, resumable, BLAKE3-verified block transfers (files and folders).
+- Context menu / share sheet on every OS: *Send with Zarpa* -> choose one of your devices.
+- Pair each device once, by QR code or by comparing a 6-digit code; after that, no configuration.
+- Private on shared networks: devices never announce their name except while you are pairing.
+- Ed25519 device identity, QUIC + TLS 1.3; sending starts at once, even for huge files.
+- Resumable, BLAKE3-verified transfers of files and folders.
 - Dashboard with devices, live activity and searchable history.
 - Local API, `--json` CLI and MCP server with scoped, deny-by-default permissions.
 
@@ -34,12 +36,15 @@ work beyond your LAN + a first-class API and MCP server for agents.
 
 | Milestone | Deliverable |
 |---|---|
-| M0 | Public repo, OSS foundation, draft protocol spec |
-| M1 | Daemon, identity, pairing, discovery, first file between two PCs, CLI |
-| M2 | Robust transfers: parallel blocks, resume, folders |
-| M3-M5 | Desktop app + Windows menu, macOS/Linux, Android/iOS |
-| M6 | Stable public API and MCP server |
-| M7 | 1.0 release |
+| M0 | Public repo, OSS foundation, draft protocol spec (done) |
+| M1 | Two Linux PCs: identity (done), discovery, pairing, daemon, `--json` CLI, first file sent |
+| M2 | Robust transfers: folders, resume across restarts, large files, history |
+| M3 | Linux desktop app with Dolphin/Nautilus menus |
+| M4 | iPhone app |
+| M5 | Windows and macOS |
+| M6 | Android |
+| M7 | Stable public API and MCP server |
+| M8 | 1.0 release |
 
 Later phases: transfers across networks (WireGuard-like), then between people.
 
