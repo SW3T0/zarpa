@@ -79,6 +79,15 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
 
 ### Step 5 — first-version polish (M1 done)
 
+- Home screen: `zarpa` with no arguments on a terminal opens a small TUI (ratatui + crossterm). On the left, the
+  ship from `docs/brand/zarpa-ship.braille.txt` (a 3/4 bow view in braille, light-to-deep blue gradient) with smoke
+  rising from the funnel and a braille sea, both animated at about 12 fps; on the right, the `ZARPA` banner, this
+  device, daemon state and the paired devices with online dots. Keys: `s` send, `p` pair, `h` history, `?` help,
+  `q` quit. It is a thin client of the local API like the rest of the CLI.
+  - Not a terminal, `--json`, or any subcommand: no TUI, same output as today, so scripts and agents never meet it.
+  - `NO_COLOR` or a 16-colour terminal: plain blue or no colour, no animation. Too narrow: banner only, no ship.
+    No braille support (Linux console): banner only.
+  - Art sources: `docs/brand/zarpa-ship.svg` (filled mark) and `zarpa-ship-outline.svg` (the braille is drawn from it).
 - systemd user unit (`zarpad.service`), `zarpa` shell completions, a short user guide in `docs/` with copy-pasteable
   commands, and an end-to-end test in CI with two daemons: pair → send → verify hash.
 - Tag `0.2.0`: first version others can try from source.

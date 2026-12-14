@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 84">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Zarpa ship mark: a liner seen from the bow at three quarters, facing left. -->
+  <defs>
+    <linearGradient id="hull" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#2f7fd4"/>
+      <stop offset="1" stop-color="#0c3f78"/>
+    </linearGradient>
+    <linearGradient id="flare" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b5a9e"/>
+      <stop offset="1" stop-color="#082c55"/>
+    </linearGradient>
+    <linearGradient id="house" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#eef6ff"/>
+      <stop offset="1" stop-color="#9cc4ee"/>
+    </linearGradient>
+    <linearGradient id="boot" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5aa7f0"/>
+      <stop offset="1" stop-color="#2a76c8"/>
+    </linearGradient>
+    <clipPath id="hc"><path d="M14,30 Q17,56 30,74 L100,68 L104,50 Z"/></clipPath>
+  </defs>
+  <!-- mast -->
+  <path d="M30,33 L30,10 M26.5,15 L33.5,15" stroke="#7fb4ea" stroke-width="2" stroke-linecap="round"/>
+  <!-- superstructure, stepping back -->
+  <polygon points="42,36.6 42,27 98,39.5 98,49" fill="url(#house)"/>
+  <polygon points="52,30 52,21.5 93,30.6 93,39" fill="#f4f9ff"/>
+  <polygon points="60,24 60,17 86,22.8 86,30" fill="url(#house)"/>
+  <g fill="#1f6cc0">
+    <rect x="46" y="30" width="3" height="2.6"/><rect x="52" y="31.4" width="3" height="2.6"/>
+    <rect x="58" y="32.8" width="3" height="2.6"/><rect x="64" y="34.2" width="3" height="2.6"/>
+    <rect x="62" y="22.6" width="3" height="2.2"/><rect x="68" y="24" width="3" height="2.2"/>
+  </g>
+  <!-- funnel -->
+  <polygon points="67,20 67,7 78,9.3 78,22.4" fill="#4b96e6"/>
+  <polygon points="67,10.5 67,7 78,9.3 78,12.8" fill="#123f74"/>
+  <!-- far side of the bow, seen past the stem -->
+  <path d="M14,30 L7,29.5 Q10,52 22,70 L30,74 Q17,56 14,30 Z" fill="url(#flare)"/>
+  <!-- hull -->
+  <path d="M14,30 Q17,56 30,74 L100,68 L104,50 Z" fill="url(#hull)"/>
+  <g clip-path="url(#hc)">
+    <polygon points="14,30 104,50 104,53.5 14,35.5" fill="#cfe4fa"/>
+    <polygon points="8,60 120,66 120,90 8,90" fill="url(#boot)"/>
+  </g>
+  <path d="M7,29.5 L14,30 L104,50" fill="none" stroke="#eef6ff" stroke-width="1.2"/>
+  <g fill="#eef6ff"><circle cx="22" cy="41" r="1.4"/><circle cx="27.5" cy="42.3" r="1.4"/></g>
+  <!-- sea -->
+  <path d="M2,77 Q16,70 30,75 T60,74 T90,75 T118,75 L118,79 L2,79 Z" fill="#1d5fa8"/>
+</svg>
