@@ -6,8 +6,9 @@ Zarpa is an open-source, cross-platform file transfer tool for Linux, iOS, Windo
 No accounts, no cloud, end-to-end encrypted between your own paired devices, fast enough to fill your
 local network, and built to be driven by humans *and* AI agents.
 
-> **Status: pre-alpha (design phase).** Nothing is installable yet. Follow the
-> [roadmap](#roadmap) or read the [design](docs/superpowers/specs/2026-10-30-zarpa-design.md).
+> **Status: pre-alpha.** Two Linux machines can pair and send files from the command line, built from
+> source: see the [user guide](docs/guide.md). Follow the [roadmap](#roadmap) or read the
+> [design](docs/superpowers/specs/2026-10-30-zarpa-design.md).
 
 ## Why another one?
 
@@ -37,7 +38,7 @@ work beyond your LAN + a first-class API and MCP server for agents.
 | Milestone | Deliverable |
 |---|---|
 | M0 | Public repo, OSS foundation, draft protocol spec (done) |
-| M1 | Two Linux PCs: identity (done), discovery, pairing, daemon, `--json` CLI, first file sent |
+| M1 | Two Linux PCs: identity, discovery, pairing, daemon, `--json` CLI, first file sent (in progress) |
 | M2 | Robust transfers: folders, resume across restarts, large files, history |
 | M3 | Linux desktop app with Dolphin/Nautilus menus |
 | M4 | iPhone app |

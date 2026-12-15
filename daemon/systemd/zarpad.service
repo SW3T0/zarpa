@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# systemd user unit for the Zarpa daemon. Install it with:
+#   mkdir -p ~/.config/systemd/user
+#   cp daemon/systemd/zarpad.service ~/.config/systemd/user/
+#   systemctl --user enable --now zarpad
+# It expects zarpad where `cargo install` puts it; edit ExecStart if yours is elsewhere.
+
+[Unit]
+Description=Zarpa daemon: send files between your own devices
+Documentation=https://github.com/SW3T0/zarpa/blob/main/docs/guide.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/zarpad
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

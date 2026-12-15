@@ -108,6 +108,12 @@ State folder: `$XDG_STATE_HOME/zarpa` (default `~/.local/state/zarpa`), overrida
 - systemd user unit (`zarpad.service`), `zarpa` shell completions, a short user guide in `docs/` with copy-pasteable
   commands, and an end-to-end test in CI with two daemons: pair → send → verify hash.
 - Tag `0.2.0`: first version others can try from source.
+- Done 2026-12-14 (except the tag): `zarpa` alone opens the home screen, with send, pair, history and help inside
+  it; scripts never meet it (no terminal, `--json` or a subcommand give the usage error as before). Tested in a real
+  pseudo-terminal: it draws, answers keys and restores the terminal on quit, with or without a daemon. Also
+  `daemon/systemd/zarpad.service`, `zarpa completions <shell>` and `docs/guide.md`. The two-daemon end-to-end check is
+  the integration test `pairing_by_code_then_send_then_unpair` (pair, send 5 MiB, compare the received file), run
+  by CI's Linux, macOS and Windows test jobs. The tag waits for the project name (open question below).
 
 ## Done when
 

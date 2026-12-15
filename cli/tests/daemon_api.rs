@@ -515,9 +515,13 @@ async fn pairing_by_code_then_send_then_unpair() {
     // The window is closed now: nothing more can connect.
     assert_eq!(cb.pairing().await.unwrap().state, PairingState::Paired);
 
+    // The end-to-end check CI runs: pair, send several blocks, compare what arrived.
     let src = tempfile::tempdir().unwrap();
-    let file = src.path().join("hi.txt");
-    std::fs::write(&file, "hello").unwrap();
+    let file = src.path().join("photos.tar");
+    let data: Vec<u8> = (0..5 * 1024 * 1024 + 13)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    std::fs::write(&file, &data).unwrap();
     let started = ca
         .send(&SendRequest {
             device: b_id,
@@ -527,6 +531,11 @@ async fn pairing_by_code_then_send_then_unpair() {
         .unwrap();
     let sent = wait_final(&mut ea, &started.id).await;
     assert_eq!(sent.state, TransferState::Committed, "{sent:?}");
+    let received = std::fs::read(b.daemon.paths.downloads.join("photos.tar")).unwrap();
+    assert!(
+        received == data,
+        "the received file differs from the original"
+    );
 
     let renamed = ca.rename(&b_id, "Desk PC").await.unwrap();
     assert_eq!(renamed.name, "Desk PC");

@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+mod home;
 mod pair;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use zarpa::{output, Client, ClientError};
 use zarpa_core::api::{
@@ -18,7 +19,8 @@ use zarpa_core::paths::Paths;
 
 /// Send files between your own devices. Talks to the zarpad daemon.
 ///
-/// Set ZARPA_HOME to talk to a daemon started with the same ZARPA_HOME.
+/// Run `zarpa` alone on a terminal for the home screen. Set ZARPA_HOME to talk to a daemon
+/// started with the same ZARPA_HOME.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -26,7 +28,7 @@ struct Args {
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -66,6 +68,11 @@ enum Command {
         /// The new name.
         name: String,
     },
+    /// Print a shell completion script, e.g. `zarpa completions bash > ~/.local/share/bash-completion/completions/zarpa`.
+    Completions {
+        /// The shell.
+        shell: clap_complete::Shell,
+    },
     /// Tools for testing; not part of the stable interface.
     #[command(hide = true, subcommand)]
     Debug(Debug),
@@ -85,7 +92,10 @@ enum Debug {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let result = run(&args).await;
+    let Some(command) = &args.command else {
+        return home_screen(&args).await;
+    };
+    let result = run(&args, command).await;
     match result {
         Ok(text) => {
             print!("{text}");
@@ -102,11 +112,36 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: &Args) -> Result<String, ApiError> {
+/// `zarpa` with no subcommand: the home screen on a terminal, otherwise the usage error as
+/// before, so scripts and agents never meet a screen.
+async fn home_screen(args: &Args) -> ExitCode {
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if args.json || !terminal {
+        Args::command()
+            .error(
+                clap::error::ErrorKind::MissingSubcommand,
+                "a subcommand is required (run `zarpa` alone on a terminal for the home screen)",
+            )
+            .exit();
+    }
+    let result = match Paths::from_env() {
+        Ok(paths) => home::run(Client::new(paths.socket)).await,
+        Err(e) => Err(ApiError::new(ErrorCode::Internal, e.to_string())),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("zarpa: {}", e.message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: &Args, command: &Command) -> Result<String, ApiError> {
     let paths = Paths::from_env().map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
     let client = Client::new(paths.socket);
     let api = |e: ClientError| e.to_api();
-    Ok(match &args.command {
+    Ok(match command {
         Command::Status => {
             let info = client.self_info().await.map_err(api)?;
             if args.json {
@@ -163,6 +198,11 @@ async fn run(args: &Args) -> Result<String, ApiError> {
             } else {
                 format!("Renamed {} to {}.\n", d.name, renamed.name)
             }
+        }
+        Command::Completions { shell } => {
+            let mut script = Vec::new();
+            clap_complete::generate(*shell, &mut Args::command(), "zarpa", &mut script);
+            String::from_utf8_lossy(&script).into_owned()
         }
         Command::Debug(Debug::Trust { id, name }) => {
             let id = id.parse().map_err(|_| {
