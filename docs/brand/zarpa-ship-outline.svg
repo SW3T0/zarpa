@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 84">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Outline of zarpa-ship.svg: the source of the braille art on the CLI home screen. -->
+  <g fill="none" stroke="#fff" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M30,33 L30,10 M26.5,15 L33.5,15"/>
+    <polygon points="42,36.6 42,27 98,39.5 98,49"/>
+    <polygon points="52,30 52,21.5 93,30.6 93,39"/>
+    <polygon points="60,24 60,17 86,22.8 86,30"/>
+    <polygon points="67,20 67,7 78,9.3 78,22.4"/>
+    <path d="M67,11 L78,13.3"/>
+    <path d="M14,30 L7,29.5 Q10,52 22,70 L30,74"/>
+    <path d="M14,30 Q17,56 30,74 L100,68 L104,50 Z"/>
+    <path d="M14,35.5 L104,53.5"/>
+    <path d="M19,60.3 L102,66"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="22" cy="41" r="1.4"/><circle cx="27.5" cy="42.3" r="1.4"/>
+    <rect x="46" y="30" width="2.6" height="2.4"/><rect x="52" y="31.4" width="2.6" height="2.4"/>
+    <rect x="58" y="32.8" width="2.6" height="2.4"/><rect x="64" y="34.2" width="2.6" height="2.4"/>
+    <rect x="70" y="35.6" width="2.6" height="2.4"/><rect x="76" y="37" width="2.6" height="2.4"/>
+    <rect x="62" y="22.6" width="2.4" height="2"/><rect x="68" y="24" width="2.4" height="2"/>
+  </g>
+</svg>

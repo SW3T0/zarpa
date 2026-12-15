@@ -19,6 +19,9 @@ pub enum Error {
     /// The operating-system secret store failed.
     #[error("secret store: {0}")]
     SecretStore(String),
+    /// A required location cannot be determined from the environment.
+    #[error("{0}")]
+    Path(String),
     /// A filesystem operation failed.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),

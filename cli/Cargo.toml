@@ -1,0 +1,32 @@
+[package]
+name = "zarpa"
+description = "The zarpa command: a thin client of the Zarpa daemon, with --json output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zarpa-core = { path = "../core" }
+clap = { version = "4", features = ["derive"] }
+# Shell completions for `zarpa completions <shell>`; same project as clap.
+clap_complete = "4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# The home screen (`zarpa` alone on a terminal); brings crossterm as its terminal backend.
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+
+[dev-dependencies]
+zarpad = { path = "../daemon", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

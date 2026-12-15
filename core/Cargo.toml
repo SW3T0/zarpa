@@ -12,15 +12,31 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# File and block hashes (ADR-0008).
+blake3 = "1"
+# CBOR control messages (ADR-0004).
+ciborium = "0.2"
+# base64url for the QR pairing secret (protocol §4.1); already in iroh's tree.
+data-encoding = "2"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize", "rand_core"] }
+# QUIC transport (ADR-0005). Only the ring TLS provider: no portmapper, no metrics.
+iroh = { version = "1.4.1", default-features = false, features = ["tls-ring"] }
+# Local-network discovery for iroh endpoints (spec section 6).
+iroh-mdns-address-lookup = "0.6.1"
+n0-future = "0.3.2"
+# Interface names and kinds, to put physical LAN addresses first (already used by iroh).
+netdev = "0.48"
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "rt", "sync", "time"] }
 zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
 
 [features]
 # The operating system's secure store (Credential Manager, Keychain, Secret Service).

@@ -12,3 +12,7 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci(deps)"
+    ignore:
+      # Its refs name Rust toolchains (`stable`, `1.91` for the MSRV job), not action versions:
+      # a "bump" from 1.91 to 1.120 would silently stop testing the declared MSRV.
+      - dependency-name: dtolnay/rust-toolchain

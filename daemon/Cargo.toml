@@ -1,0 +1,33 @@
+[package]
+name = "zarpad"
+description = "The Zarpa daemon: owns identity, trust and transfers, and serves the local API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["os-keyring"]
+# Keep the device key in the operating system's secure store when it is usable.
+os-keyring = ["zarpa-core/os-keyring"]
+
+[dependencies]
+zarpa-core = { path = "../core" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+clap = { version = "4", features = ["derive"] }
+# Adapts the event channel to axum's Server-Sent Events stream; already in axum's tree.
+futures-util = { version = "0.3", default-features = false }
+gethostname = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+zeroize = "1"
